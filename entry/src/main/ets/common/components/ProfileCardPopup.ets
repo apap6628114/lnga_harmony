@@ -346,6 +346,14 @@ export struct ProfileCardPopup {
           Row() {
             Text(unescapeHtml(profile.userName))
               .fontSize(16).fontWeight(FontWeight.Bold).fontColor(AppColors.textPrimary)
+              /* 资料卡内的用户名/UID 长按进入系统文本选择（与正文同一契约，`Text.copyOption`
+                 默认 `None`）。这两处不额外绑定 onClick：`copyOption` 生效后 `Text` 自身会监听
+                 点击（用于退出选择态），再叠一层点击复制会与它抢同一条触点；气泡内容区也没有
+                 父级 onClick，长按选择与 `CustomPopupOptions.autoCancel` 的「点击外部关闭」
+                 互不干扰。`draggable(false)`：`copyOption` 非 None 时系统默认「选中文字可拖拽」，
+                 关掉以免在浮层里多一条拖拽通道。 */
+              .copyOption(CopyOptions.LocalDevice)
+              .draggable(false)
             if (profile.group && profile.group.length > 0) {
               Text(unescapeHtml(profile.group))
                 .fontSize(10).fontColor(UIMaterialManager.adaptiveSecondaryForeground)
@@ -368,6 +376,9 @@ export struct ProfileCardPopup {
 
           Text(`UID: ${escHtml(profile.uid)}`)
             .fontSize(11).fontColor(UIMaterialManager.adaptiveSecondaryForeground).margin({ top: 3 })
+            /* UID 同用户名：长按进入文本选择，可只选数字片段复制。 */
+            .copyOption(CopyOptions.LocalDevice)
+            .draggable(false)
 
           if (appStore.settingsStore.getNote(profile.uid).length > 0) {
             Text('备注: ' + appStore.settingsStore.getNote(profile.uid))
