@@ -1798,6 +1798,9 @@ struct AiChatPage {
             .fontSize(15)
             .fontColor(AppColors.white)
             .lineHeight(24)
+            /* 用户提问同属对话正文：IM 惯例长按可选择片段复制（AI 回答侧见 `MdNodesView`）。 */
+            .copyOption(CopyOptions.LocalDevice)
+            .draggable(false)
         }
         .padding({ left: 14, right: 14, top: 10, bottom: 10 })
         .backgroundColor(AppColors.primary)

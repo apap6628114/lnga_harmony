@@ -102,6 +102,14 @@ export struct MdNodesView {
     .lineHeight(this.headingLineHeight(node.level))
     .width('100%')
     .margin({ top: node.level <= 2 ? 14 : 10, bottom: 4 })
+    /* 长按选字：AI 回答属内容型长文本，业界主流 AI 客户端都支持选中片段复制
+       （本页另有整条「复制」按钮，二者并存不冲突）。`Text.copyOption` 默认 None，
+       不设即长按无响应；`LocalDevice` 允许粘贴到其他应用。选区粒度是单个 `Text`
+       （标题/段落/代码块/列表项/引用/单元格各自独立），`Span` 片段随所属 `Text` 生效。
+       `draggable(false)`：`copyOption` 非 None 时系统默认「选中文字可拖拽」，聊天流里
+       会多抢一条手势通道，显式关掉。 */
+    .copyOption(CopyOptions.LocalDevice)
+    .draggable(false)
   }
 
   /** 渲染段落。 */
@@ -117,6 +125,9 @@ export struct MdNodesView {
     .lineHeight(26)
     .width('100%')
     .margin({ top: 2, bottom: 6 })
+    /* 与标题同一长按选字契约。 */
+    .copyOption(CopyOptions.LocalDevice)
+    .draggable(false)
   }
 
   /** 渲染围栏代码块。 */
@@ -136,6 +147,9 @@ export struct MdNodesView {
           .fontFamily('monospace')
           .lineHeight(20)
           .padding(12)
+          /* 代码块同正文：可长按选字（复制命令/片段是高频诉求）。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
       }
       .width('100%')
       .scrollable(ScrollDirection.Horizontal)
@@ -203,6 +217,9 @@ export struct MdNodesView {
         .decoration({ type: item.checked === 1 ? TextDecorationType.LineThrough : TextDecorationType.None })
         .lineHeight(26)
         .layoutWeight(1)
+        /* 列表项正文同段落：可长按选字（项目符号/序号不参与）。 */
+        .copyOption(CopyOptions.LocalDevice)
+        .draggable(false)
       }
       .width('100%')
       .padding({ top: 2, bottom: 2 })
@@ -269,6 +286,9 @@ export struct MdNodesView {
       .fontStyle(FontStyle.Italic)
       .lineHeight(24)
       .width('100%')
+      /* 引用块正文同段落：可长按选字。 */
+      .copyOption(CopyOptions.LocalDevice)
+      .draggable(false)
     }
     .width('100%')
     .padding({ left: 12, top: 6, bottom: 6 })
@@ -336,6 +356,9 @@ export struct MdNodesView {
             .padding({ left: 8, right: 8, top: 6, bottom: 6 })
             .textAlign(cell.align === 'center' ? TextAlign.Center :
               (cell.align === 'right' ? TextAlign.End : TextAlign.Start))
+            /* 表格单元格同段落：可长按选字（复制表格数据）。 */
+            .copyOption(CopyOptions.LocalDevice)
+            .draggable(false)
           }, (cell: MdNode) => this.renderKey(cell, 'tcell'))
         }
         .width('100%')
