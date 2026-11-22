@@ -123,6 +123,9 @@ export struct PostItem {
               .lineHeight(21)
               .width('100%')
               .margin({ top: 10 })
+              /* 楼层标题也是楼层文字：与正文同一长按选字契约（见 `BBCodeContentView` 的 `copyOption`）。 */
+              .copyOption(CopyOptions.LocalDevice)
+              .draggable(false)
           }
 
           if (this.showContent) {
@@ -171,6 +174,9 @@ export struct PostItem {
                   .maxLines(4)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
+                  /* 折叠态签名预览同正文：可长按选字（展开后的签名 BBCode 已由正文组件覆盖）。 */
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
             }
             .alignItems(HorizontalAlign.Start)

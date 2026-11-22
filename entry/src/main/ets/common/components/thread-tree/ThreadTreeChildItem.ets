@@ -394,6 +394,9 @@ export struct ThreadTreeChildItem {
               .lineHeight(21)
               .width('100%')
               .margin({ top: 8 })
+              /* 树模式的楼层标题同样可长按选字（与自然列表、正文组件同一契约）。 */
+              .copyOption(CopyOptions.LocalDevice)
+              .draggable(false)
           }
 
           if (this.showContent) {

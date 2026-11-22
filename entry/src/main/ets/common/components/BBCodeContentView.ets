@@ -820,6 +820,15 @@ export struct BBCodeContentView {
           .lineHeight(inlineGroupLineHeight(this.getInlineRuns(group.nodes, ctx), ctx, this.contentFontSize))
           .width('100%')
           .textAlign(ctx.textAlign)
+          /* 长按选字：`Text` 的 `copyOption` 默认 `CopyOptions.None`（`component/text.d.ts`），
+             不设这一行正文长按毫无响应。`LocalDevice` 让选中文字除应用内粘贴外还能粘贴到
+             其他应用（`InApp` 只能应用内）。选中的是**这一个 `Text` 内的字符**：正文按段落 /
+             内联组拆成多个 `Text`，故一段一个选区、不能跨段连续选——这是渲染模型的边界，
+             要跨块选择须重构成单 `Text` 承载全文，成本远高于收益。
+             `draggable(false)`：`copyOption` 非 None 时系统默认「选中文字可拖拽」，在滚动列表里
+             等于多一条拖拽抢占长按/滑动的手势通道，显式关掉。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
         }
       } else {
         this.RenderBlockNode(group.nodes[0], ctx)
@@ -1302,6 +1311,9 @@ export struct BBCodeContentView {
       .fontColor(AppColors.textSecondary)
       .fontStyle(FontStyle.Italic)
       .lineHeight(20)
+      /* 引用头同正文：可长按选字（复制来源信息）。 */
+      .copyOption(CopyOptions.LocalDevice)
+      .draggable(false)
     }
     .width('100%')
     .padding({ bottom: 2 })
@@ -1536,6 +1548,9 @@ export struct BBCodeContentView {
         .fontColor(AppColors.textPrimary)
         .fontFamily('monospace')
         .lineHeight(codeLineHeight(ctx, this.contentFontSize))
+        /* 代码块同样可长按选字（复制命令/参数是高频诉求）。 */
+        .copyOption(CopyOptions.LocalDevice)
+        .draggable(false)
     }
     .width('100%')
     .scrollable(ScrollDirection.Horizontal)
@@ -1580,6 +1595,9 @@ export struct BBCodeContentView {
                 .fontColor(ctx.inQuote ? AppColors.textSecondary : AppColors.textPrimary)
                 .layoutWeight(1)
                 .lineHeight(inlineLineHeight(ctx, this.contentFontSize))
+                /* 列表项文字同正文：可长按选字（项目符号不参与）。 */
+                .copyOption(CopyOptions.LocalDevice)
+                .draggable(false)
             }
           }
           .width('100%')
@@ -1610,6 +1628,9 @@ export struct BBCodeContentView {
           .fontSize(inlineFontSize(ctx, this.contentFontSize))
           .fontColor(AppColors.warnText)
           .lineHeight(inlineLineHeight(ctx, this.contentFontSize))
+          /* 警告块文字同正文：可长按选字。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
       }
     }
     .width('100%')
@@ -1636,6 +1657,9 @@ export struct BBCodeContentView {
           .fontColor(AppColors.textSecondary)
           .fontWeight(FontWeight.Bold)
           .padding({ top: 4, bottom: 4 })
+          /* 相册标题同正文：可长按选字。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
       }
       this.RenderChildren(node.children, ctx)
     }
