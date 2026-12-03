@@ -12,6 +12,38 @@ export function isMessageNotificationType(type: number): boolean {
 }
 
 /**
+ * 官方系统私信发件人的 UID（`#SYSTEM#`，实测签到奖励私信 from_uid=0）。
+ *
+ * 每日签到成功、完成福利任务等场景，NGA 官方会以 `#SYSTEM#`（uid=0）
+ * 发一条私信回执（如「你完成了任务 每日签到得N币」），并在私信会话里
+ * 累积一条消息。官方的未读计数（`unread_cnt.msg`）并不把它们算作未读，
+ * 但 notify/list 的 msg 数组会带出最近一条，本地模型据此会产生私信红点。
+ */
+export const SYSTEM_MESSAGE_SENDER_UID: string = '0'
+
+/** 官方系统私信发件人名（与 uid=0 互为兜底，服务端字段变动时仍可识别）。 */
+export const SYSTEM_MESSAGE_SENDER_NAME: string = '#SYSTEM#'
+
+/**
+ * 判断通知是否为系统账号发出的私信。
+ *
+ * 这类消息是纯机器回执（签到奖励等），用户既不需要阅读，也不应被
+ * 每日一条的未读红点反复打扰；会话本身仍保留在私信列表中可随时查看。
+ *
+ * 识别以发件人 uid=0 为准，`#SYSTEM#` 名字兜底：官方若只回填其中一项
+ * （或后续调整系统账号 uid）仍能静默，避免红点回归。
+ *
+ * @param item - 通知
+ * @returns 是否为系统账号私信通知
+ */
+export function isSystemMessageNotification(item: NgaNotification): boolean {
+  if (!isMessageNotificationType(item.type)) {
+    return false
+  }
+  return item.userId === SYSTEM_MESSAGE_SENDER_UID || item.userName === SYSTEM_MESSAGE_SENDER_NAME
+}
+
+/**
  * 通知列表访问器：id 为 notificationId；时间取 timeStamp 数值（NaN 兜底为 0）；
  * 无排序第二键（返回固定空串，退化为纯时间排序）。
  */
@@ -88,6 +120,19 @@ export function markAllNotificationsSeen(notifications: NgaNotification[]): bool
 export function markMessageNotificationsSeen(notifications: NgaNotification[]): boolean {
   return notificationPolicy.markSeenWhere(notifications,
     (item: NgaNotification): boolean => isMessageNotificationType(item.type))
+}
+
+/**
+ * 将系统账号（`#SYSTEM#`）私信通知标记为已查看。
+ *
+ * 系统账号私信是签到奖励等机器回执，本地不参与未读计数（见
+ * {@link isSystemMessageNotification}）；只处理这类条目，真人与其它通知不受影响。
+ *
+ * @param notifications - 通知列表
+ * @returns 是否发生状态变化
+ */
+export function markSystemMessageNotificationsSeen(notifications: NgaNotification[]): boolean {
+  return notificationPolicy.markSeenWhere(notifications, isSystemMessageNotification)
 }
 
 /**

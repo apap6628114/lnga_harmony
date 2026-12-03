@@ -85,11 +85,21 @@
   （服务端唯一真源）。实测（2026-08，ngabbs.com）：sync 响应 `{"code":0,"result":"操作成功"}`，
   幂等（同步前后 get 列表一致）；空串 fidlist 行为未实测（会清空收藏）。
 
-### P4. 私信已读 / 离开会话（可选）
-- 现状：私信已读为本地 `UnseenListPolicy` 模型（`MessageListPanel`/`NotificationPanel`），不通知服务端
+### P4. 私信已读 / 离开会话（实测不可用，已改为本地静默系统私信）
+- 现状：私信已读为本地 `UnseenListPolicy` 模型（`NotificationPanel` 私信 Tab），不通知服务端
 - 官方接口：`app_api.php message/leave`，body `did` + `uid`，signParams=`did+uid`，`__output=12`
 - 迁移方式：进入会话详情 / 点击已读时调 `message/leave`（官方语义 = 已读 + 移除会话提醒）。
 - 备注：官方 App 无 `message/read` act（已由 leave 承担）；鸿蒙端无「删除会话」UI，leave 仅用于已读同步，优先级低。
+- **2026-12 实测补充（固定 mid=3405931 系统会话）**：
+  - `message/leave` 按卡片参数（`did`+`uid`、signParams=`did`+`uid`、`__output=12`）请求返回
+    `{"code":4,"msg":"参数错误"}`；换 `__output=14`、隐式/显式 `__inchst`、GET/`nuke.php` 通道均不通；
+    空 signParams 返回 `code=5 签名错误`，说明签名机制正常、是服务端拒绝业务参数 → **服务端已读同步不可用**。
+  - 签到奖励私信实测由 `#SYSTEM#`（`from_uid=0`）发送，固定进同一个系统会话（实测 mid=3405931，每条为
+    「你完成了任务 每日签到得N币」）；官方 `unread_cnt.msg`（实测 0）**并不把它算未读**，但 `notify/list`
+    的 `msg` 快照数组会带出最近一条，本地旧模型把它当未读 → 每次自动签到后多一条私信红点。
+  - 已落地：`NotificationStore` 在通知合并与缓存加载后调用 `markSystemMessageNotificationsSeen`，
+    把 `#SYSTEM#`（uid=0）私信通知本地置为已读（`unread_cnt.msg` 语义一致），会话本身仍保留在私信列表可查看；
+    真人与其它通知的未读红点语义不变。详见 `NotificationPolicy.isSystemMessageNotification` 注释。
 
 ### P5. 签到状态展示（可选增强）
 - 现状：仅 `check_in/check_in`（手动/自动签到），无签到状态展示

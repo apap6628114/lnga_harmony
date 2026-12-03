@@ -19,6 +19,7 @@ import {
   markMessageNotificationsSeenByMid,
   markNonMessageNotificationsSeen,
   markNotificationSeen,
+  markSystemMessageNotificationsSeen,
   mergeNotifications
 } from '../common/utils/NotificationPolicy'
 import { Logger, DOMAIN_STORE, formatError } from '../common/utils/Logger'
@@ -49,6 +50,10 @@ const logger: Logger = new Logger(DOMAIN_STORE, 'NotificationStore')
  * - 缓存：账号镜像域信封（`CacheEnvelopeStore`，键 `v2.notifications`，信封内
  *   `ownerUid` 软隔离——切号后旧账号的镜像判非法并重建），上限 200 条
  * - 有效性：请求回写前做 generation/uid/token 四重校验（BaseStore.isRequestCurrent）
+ * - 系统私信静默：`#SYSTEM#`（uid=0）私信是签到奖励等机器回执，官方未读计数
+ *   （`unread_cnt.msg`）也不把它算未读，本地一律视为已读（见
+ *   `markSystemMessageNotificationsSeen`），避免每天自动签到后被一条机械私信
+ *   顶出红点；真人与其它通知的未读语义不变。
  */
 export class NotificationStore extends BaseStore<Object> {
   /** BaseStore 状态占位对象。 */
@@ -182,6 +187,9 @@ export class NotificationStore extends BaseStore<Object> {
         result.data,
         MAX_CACHED_NOTIFICATIONS
       )
+      // 系统账号私信（#SYSTEM# 签到奖励等机器回执）不参与未读红点：合并时新条目
+      // 一律按未读进入，这里立即置为已读，红点不会出现（也无需用户点开取消）。
+      markSystemMessageNotificationsSeen(this.cachedNotifications)
       this.publishState()
       this.persistCachedNotifications()
       return true
@@ -282,6 +290,11 @@ export class NotificationStore extends BaseStore<Object> {
     }
 
     this.cachedNotifications = items
+    // 旧缓存迁移：升级前已落盘的系统私信未读（如当天签到奖励）在加载时静默，
+    // 否则用户升级后仍会先看到一次历史红点。
+    if (markSystemMessageNotificationsSeen(this.cachedNotifications)) {
+      this.persistCachedNotifications()
+    }
     this.publishState()
   }
 
