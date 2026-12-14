@@ -230,6 +230,9 @@ export struct ThreadTrackContent {
               .fontColor(AppColors.warning)
               .margin({ top: 4 })
               .width('100%')
+              /* 「最近一次检查失败：<lastError>」是跟踪功能排障的唯一详情来源，可长按选字复制。 */
+              .copyOption(CopyOptions.LocalDevice)
+              .draggable(false)
           }
         }
         .width('100%')

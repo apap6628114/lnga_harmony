@@ -149,10 +149,13 @@ export struct PostComments {
               })
 
             Column() {
-              AnonymousName({ author: c.author, isAnonymous: c.isanonymous, fontSize: 12, normalColor: AppColors.primary, isMuted: c.isMuted })
+              AnonymousName({ author: c.author, isAnonymous: c.isanonymous, fontSize: 12, normalColor: AppColors.primary, isMuted: c.isMuted, copyable: true })
               if (appStore.settingsStore.getNote(String(c.authorid)).length > 0) {
                 Text('(' + appStore.settingsStore.getNote(String(c.authorid)) + ')')
                   .fontSize(10).fontColor(AppColors.warning)
+                  /* 评论作者行仅头像可点（打开资料卡），昵称/备注无点击：备注可长按选字复制。 */
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
             }
             .margin({ left: 8 })

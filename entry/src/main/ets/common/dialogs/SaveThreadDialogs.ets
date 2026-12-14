@@ -166,6 +166,9 @@ export struct SaveThreadContent {
         Text(this.loadError)
           .fontSize(13).fontColor(AppColors.destructive)
           .alignSelf(ItemAlign.Start)
+          /* 加载失败原因（如帖子已删除/无权限）可长按选字复制便于反馈。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
         Text('该帖子可能已被删除或已过期，无法保存。')
           .fontSize(12).fontColor(UIMaterialManager.adaptiveSecondaryForeground)
           .margin({ top: 4 })
@@ -175,6 +178,9 @@ export struct SaveThreadContent {
           .fontSize(14).fontColor(UIMaterialManager.adaptiveForeground).maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .alignSelf(ItemAlign.Start)
+          /* 保存确认弹窗展示的帖子标题可长按选字复制（截断部分不可选，属系统选区限制）。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
 
         Text('共 ' + String(this.totalPages) + ' 页，请选择要保存的页范围')
           .fontSize(12).fontColor(UIMaterialManager.adaptiveSecondaryForeground)

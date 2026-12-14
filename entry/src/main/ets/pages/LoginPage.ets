@@ -208,6 +208,9 @@ struct LoginPage {
                 .fontColor(AppColors.destructive)
                 .margin({ top: 12 })
                 .textAlign(TextAlign.Center)
+                /* 登录/导入错误可能含服务端或网络原因，可长按选字复制便于反馈；文本无点击。 */
+                .copyOption(CopyOptions.LocalDevice)
+                .draggable(false)
             }
 
             Button(this.loading ? '...' : (this.loginToken ? '继 续' : '登 录'))

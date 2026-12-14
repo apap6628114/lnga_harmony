@@ -1581,6 +1581,9 @@ export struct AiSettingsPanel {
         .margin({ top: 4 })
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+        /* 搜索端点请求路径预览：无点击，可长按选字复制可见部分（前缀一并复制）。 */
+        .copyOption(CopyOptions.LocalDevice)
+        .draggable(false)
     }
     .width('100%')
     .margin({ bottom: 10 })
@@ -1652,6 +1655,9 @@ export struct AiSettingsPanel {
         .margin({ bottom: 10 })
         .width('100%')
         .lineHeight(18)
+        /* 搜索服务测试结果/错误详情：排障核心信息，无点击，可长按选字复制。 */
+        .copyOption(CopyOptions.LocalDevice)
+        .draggable(false)
     }
 
     // ---- 取消 / 保存 ----
@@ -2279,6 +2285,9 @@ export struct AiSettingsPanel {
             .fontColor(AppColors.textTertiary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            /* DeepSeek 官方地址为只读展示（自定义分支是 TextInput）：可长按选字复制可见部分（含锁前缀）。 */
+            .copyOption(CopyOptions.LocalDevice)
+            .draggable(false)
         }
         .width('100%')
         .height(40)
@@ -2311,6 +2320,9 @@ export struct AiSettingsPanel {
           .margin({ top: 4 })
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          /* 自定义端点唯一生效地址预览：无点击，可长按选字复制可见部分（含「实际请求：」前缀）。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
       }
     }
     .width('100%')
@@ -2384,6 +2396,9 @@ export struct AiSettingsPanel {
           .width('100%')
           .margin({ top: 4 })
           .lineHeight(16)
+          /* 拉取模型失败/成功信息：服务不可达或鉴权失败时的唯一详情，无点击，可长按选字复制。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
       }
 
       if (this.showModelList && this.modelOptions.length > 0) {
@@ -2511,6 +2526,9 @@ export struct AiSettingsPanel {
         .margin({ bottom: 10 })
         .width('100%')
         .lineHeight(18)
+        /* 连接测试结果/错误详情：API 端点、密钥、协议排障核心信息，无点击，可长按选字复制。 */
+        .copyOption(CopyOptions.LocalDevice)
+        .draggable(false)
     }
 
     Row() {

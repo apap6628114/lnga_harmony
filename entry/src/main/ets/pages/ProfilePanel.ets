@@ -378,6 +378,9 @@ export struct ProfilePanel {
                 .fontSize(18)
                 .fontWeight(FontWeight.Bold)
                 .margin({ top: 8 })
+                /* 与资料卡（`ProfileCardPopup` 用户名/UID 已可选）同一契约：个人页顶部字段无点击，可长按选字复制。 */
+                .copyOption(CopyOptions.LocalDevice)
+                .draggable(false)
 
               Row() {
                 if (this.profile!.group) {
@@ -392,6 +395,8 @@ export struct ProfilePanel {
                   .fontSize(13)
                   .fontColor(AppColors.textSecondary)
                   .margin({ left: 8 })
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
 
                 if (this.profile!.ipLoc) {
                   Row() {
@@ -407,6 +412,8 @@ export struct ProfilePanel {
                   .fontSize(13)
                   .fontColor(AppColors.textTertiary)
                   .margin({ top: 6 })
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
               if (this.profile!.honor) {
                 Text(unescapeHtml(this.profile!.honor))
@@ -414,6 +421,8 @@ export struct ProfilePanel {
                   .fontColor(AppColors.warning)
                   .fontWeight(FontWeight.Medium)
                   .margin({ top: 4 })
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
 
               if (appStore.settingsStore.getNote(this.uid).length > 0) {
@@ -421,6 +430,8 @@ export struct ProfilePanel {
                   .fontSize(13)
                   .fontColor(AppColors.warning)
                   .margin({ top: 6 })
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
             }
             .alignItems(HorizontalAlign.Center)

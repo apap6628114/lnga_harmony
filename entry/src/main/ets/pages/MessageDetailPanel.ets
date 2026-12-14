@@ -294,6 +294,9 @@ export struct MessageDetailPanel {
                       Row() {
                         Text(this.actorName(msg))
                           .fontSize(14).fontColor(AppColors.primary).fontWeight(FontWeight.Medium)
+                          /* 对方发送者名无点击（正文已由 `BBCodeContentView` 支持跨节点选择），可长按选字复制；时间不接。 */
+                          .copyOption(CopyOptions.LocalDevice)
+                          .draggable(false)
                         if (Number(msg.mute_time) > 0) {
                           Text('禁言中')
                             .fontSize(10).fontColor(AppColors.white)

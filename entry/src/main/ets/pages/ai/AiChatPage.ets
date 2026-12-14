@@ -1710,6 +1710,9 @@ struct AiChatPage {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .margin({ left: 6 })
+                /* 工具调用摘要（检索词 / URL / tid 等）排障与复用价值高；本行无点击，可长按选字复制可见部分。 */
+                .copyOption(CopyOptions.LocalDevice)
+                .draggable(false)
               if (invocation.status === 'running') {
                 LoadingProgress()
                   .width(12).height(12)
@@ -1827,6 +1830,9 @@ struct AiChatPage {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .margin({ left: 6 })
+                  /* 同流式工具行：可长按选字复制可见部分。 */
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
                 if (invocation.status === 'failed') {
                   Text('失败')
                     .fontSize(11)
@@ -1865,6 +1871,9 @@ struct AiChatPage {
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .margin({ left: 5 })
+                    /* 恢复会话时的「读过的资料」证据行：定位 AI 依据，可长按选字复制可见部分。 */
+                    .copyOption(CopyOptions.LocalDevice)
+                    .draggable(false)
                 }
                 .width('100%')
                 .margin({ bottom: 4 })
@@ -1887,6 +1896,10 @@ struct AiChatPage {
               .lineHeight(18)
               .width('100%')
               .margin({ top: 8 })
+              /* 客户端提示（截断/轮数/预算/重试原因）不在整条「复制」按钮的复制范围内，
+                 且解释回答为何不完整：本行无点击，可长按选字复制。 */
+              .copyOption(CopyOptions.LocalDevice)
+              .draggable(false)
           }
 
           // 可点击结果卡片：把 AI 的输出落回原生页面

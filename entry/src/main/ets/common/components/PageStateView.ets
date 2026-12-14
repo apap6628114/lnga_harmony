@@ -40,7 +40,11 @@ export struct ErrorStateView {
 
   build() {
     Column() {
+      /* 错误详情（`result.error` / `formatError`）允许长按选字复制，便于用户反馈排障；
+         本组件内只有重试按钮可点，文本自身无点击冲突。 */
       Text(this.msg).fontSize(14).fontColor(AppColors.textTertiary).margin({ bottom: 12 })
+        .copyOption(CopyOptions.LocalDevice)
+        .draggable(false)
       Button('重试').fontSize(14).fontColor(UIMaterialManager.adaptiveForeground)
         .attributeModifier(UIMaterialManager.fabMaterial)
         .borderRadius(10)

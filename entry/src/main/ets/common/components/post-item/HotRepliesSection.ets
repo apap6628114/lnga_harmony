@@ -63,10 +63,13 @@ export struct HotRepliesSection {
               })
 
             Column() {
-              AnonymousName({ author: r.author, isAnonymous: r.isanonymous, fontSize: 12, normalColor: AppColors.primary, isMuted: r.isMuted })
+              AnonymousName({ author: r.author, isAnonymous: r.isanonymous, fontSize: 12, normalColor: AppColors.primary, isMuted: r.isMuted, copyable: true })
               if (appStore.settingsStore.getNote(String(r.authorid)).length > 0) {
                 Text('(' + appStore.settingsStore.getNote(String(r.authorid)) + ')')
                   .fontSize(10).fontColor(AppColors.warning)
+                  /* 热回复作者行仅头像可点，昵称/备注无点击：备注可长按选字复制。 */
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
             }
             .margin({ left: 8 })

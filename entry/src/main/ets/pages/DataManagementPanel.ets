@@ -1530,6 +1530,9 @@ export struct DataManagementPanel {
         Text(this.migrationSubText).fontSize(12).fontColor(AppColors.textTertiary)
           .width('100%').padding({ left: 16, right: 16, bottom: 8 })
           .lineHeight(17)
+          /* 数据版本/迁移时间摘要：反馈排障数据，无点击，可长按选字复制。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
       }
 
       if (this.migrationDomainLines.length > 0) {
@@ -1538,6 +1541,9 @@ export struct DataManagementPanel {
           Text(line).fontSize(12).fontColor(AppColors.textTertiary)
             .width('100%').padding({ left: 16, right: 16, top: 6, bottom: 6 })
             .lineHeight(17)
+            /* 逐域迁移明细（状态/条数/reason）：排障数据，无点击，可长按选字复制。 */
+            .copyOption(CopyOptions.LocalDevice)
+            .draggable(false)
         }, (line: string, index: number): string => line + '#' + String(index))
       }
 
@@ -1599,6 +1605,9 @@ export struct DataManagementPanel {
         Column() {
           Text(line).fontSize(12).fontColor(AppColors.destructive)
             .width('100%').lineHeight(17)
+            /* 数据健康错误行（含 lastError）：最典型的排障信息，无点击，可长按选字复制。 */
+            .copyOption(CopyOptions.LocalDevice)
+            .draggable(false)
           Row() {
             Button('修复')
               .fontSize(12).height(28).padding({ left: 14, right: 14 })
@@ -1635,6 +1644,9 @@ export struct DataManagementPanel {
         ForEach(this.transferHistoryLines, (line: string) => {
           Text(line).fontSize(12).fontColor(AppColors.textTertiary)
             .width('100%').padding({ top: 4, bottom: 4 }).lineHeight(17)
+          /* 最近导出/导入记录：审计与回执信息，无点击，可长按选字复制。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
         }, (line: string, index: number): string => line + '#' + String(index))
       }
     }
@@ -1687,10 +1699,16 @@ export struct DataManagementPanel {
               if (row.hint.length > 0) {
                 Text(row.hint).fontSize(11).fontColor(AppColors.textTertiary)
                   .width('100%').lineHeight(15).margin({ top: 1 })
+                  /* 调度任务状态补充说明：排障上下文，无点击，可长按选字复制。 */
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
               if (row.errorText.length > 0) {
                 Text(row.errorText).fontSize(11).fontColor(AppColors.warning)
                   .width('100%').lineHeight(15).margin({ top: 1 })
+                  /* 调度任务最近一次失败原因：排障必需，无点击，可长按选字复制。 */
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
             }
             .width('100%').alignItems(HorizontalAlign.Start)
@@ -1739,6 +1757,9 @@ export struct DataManagementPanel {
             .layoutWeight(1).alignItems(HorizontalAlign.Start)
             Text(row.sizeText).fontSize(13)
               .fontColor(row.oversized ? AppColors.warning : AppColors.textSecondary)
+              /* 各数据域占用大小：反馈/清理依据，无点击，可长按选字复制单个数值。 */
+              .copyOption(CopyOptions.LocalDevice)
+              .draggable(false)
           }
           .width('100%').padding({ top: 6, bottom: 6 }).alignItems(VerticalAlign.Center)
         }, (row: DomainSizeRow): string => row.domainId + '|' + String(row.sizeBytes))
@@ -1747,6 +1768,8 @@ export struct DataManagementPanel {
         Row() {
           Text('合计').fontSize(14).fontColor(AppColors.textPrimary).fontWeight(FontWeight.Medium).layoutWeight(1)
           Text(this.totalSizeText).fontSize(13).fontColor(AppColors.textSecondary)
+            .copyOption(CopyOptions.LocalDevice)
+            .draggable(false)
         }
         .width('100%').padding({ top: 4, bottom: 4 })
       }
@@ -2062,9 +2085,14 @@ export struct DataManagementPanel {
                   .fontColor(line.willSkip ? UIMaterialManager.adaptiveSecondaryForeground :
                     UIMaterialManager.adaptiveForeground)
                   .width('100%')
+                  /* 导入计划域名称/明细（新增/更新/跳过原因）：解释「为什么没导入」，无点击，可长按选字复制。 */
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
                 Text(line.detail).fontSize(11)
                   .fontColor(UIMaterialManager.adaptiveSecondaryForeground)
                   .width('100%').margin({ top: 1 })
+                  .copyOption(CopyOptions.LocalDevice)
+                  .draggable(false)
               }
               .layoutWeight(1).alignItems(HorizontalAlign.Start)
             }

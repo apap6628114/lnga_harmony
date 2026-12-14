@@ -372,6 +372,9 @@ export struct ProfileCardPopup {
           if (profile.title || profile.honor) {
             Text(unescapeHtml(this.joinTitleHonor(profile.title, profile.honor)))
               .fontSize(12).fontColor(UIMaterialManager.adaptiveSecondaryForeground).margin({ top: 3 })
+              /* 头衔/荣誉与用户名同属资料字段，无点击：可长按选字复制。 */
+              .copyOption(CopyOptions.LocalDevice)
+              .draggable(false)
           }
 
           Text(`UID: ${escHtml(profile.uid)}`)
@@ -383,6 +386,9 @@ export struct ProfileCardPopup {
           if (appStore.settingsStore.getNote(profile.uid).length > 0) {
             Text('备注: ' + appStore.settingsStore.getNote(profile.uid))
               .fontSize(11).fontColor(AppColors.warning).margin({ top: 2 })
+              /* 本地备注无编辑入口（编辑在底部动作栏），可长按选字复制。 */
+              .copyOption(CopyOptions.LocalDevice)
+              .draggable(false)
           }
         }
         .alignItems(HorizontalAlign.Start)
@@ -426,6 +432,10 @@ export struct ProfileCardPopup {
             .maxLines(3)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
+            /* 资料卡签名预览是纯 Text（个人页签名走 `BBCodeContentView` 已覆盖跨节点选择）：
+               与 `PostItem` 折叠态签名预览同一契约，可长按选字复制可见部分。 */
+            .copyOption(CopyOptions.LocalDevice)
+            .draggable(false)
         }
       }
       .padding({ left: 16, right: 16 })

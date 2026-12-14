@@ -460,6 +460,10 @@ export struct PostPoll {
           .fontColor(AppColors.textPrimary)
           .layoutWeight(1)
           .margin({ left: 8 })
+          /* 选项标题是楼主编写的只读内容：可长按选字复制；投票动作只挂在左侧复选框上，
+             本 Text 自身无点击，与选择手势不冲突。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
 
         if (this.canVote()) {
           Row().width(8)
@@ -513,6 +517,9 @@ export struct PostPoll {
           .fontColor(AppColors.textPrimary)
           .layoutWeight(1)
           .margin({ left: 8 })
+          /* 同投票选项标题：可长按选字复制。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
 
         if (this.isSettledWinner(opt)) {
           Text('胜出')
@@ -600,6 +607,9 @@ export struct PostPoll {
           .fontColor(AppColors.textPrimary)
           .layoutWeight(1)
           .margin({ left: 8 })
+          /* 同投票选项标题：可长按选字复制。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
 
         Text(this.scoreOf(opt) + '分')
           .fontSize(12)
@@ -648,6 +658,9 @@ export struct PostPoll {
           .fontColor(AppColors.textPrimary)
           .layoutWeight(1)
           .margin({ left: 4 })
+          /* 同投票选项标题：可长按选字复制（问答序号保持 `CopyOptions.None`）。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)

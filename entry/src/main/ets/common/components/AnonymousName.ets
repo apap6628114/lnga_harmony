@@ -10,6 +10,14 @@ export struct AnonymousName {
   @Prop normalColor: ResourceColor = AppColors.textTertiary
   /** 是否处于禁言状态（服务端 mute_time / buffs 105 判定），渲染「禁言中」红色徽章 */
   @Prop isMuted: boolean = false
+  /**
+   * 作者名是否允许长按选字复制。
+   *
+   * 默认关闭：多数调用点在「整行/整卡点击」容器内（楼层头、树节点、列表卡片），
+   * `Text.copyOption` 会监听点击并抢占父级导航；仅无点击冲突的调用点（评论区、热回复）
+   * 显式传 `true`。`(匿名)` / `禁言中` 徽章始终保持不可选。
+   */
+  @Prop copyable: boolean = false
 
   build() {
     Row() {
@@ -17,6 +25,8 @@ export struct AnonymousName {
         .fontSize(this.fontSize)
         .fontColor(this.isAnonymous ? AppColors.textTertiary : this.normalColor)
         .fontWeight(FontWeight.Medium)
+        .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
+        .draggable(false)
       if (this.isAnonymous) {
         Text('(匿名)')
           .fontSize(Math.max(10, this.fontSize - 3))
