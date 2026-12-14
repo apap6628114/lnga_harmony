@@ -1,3 +1,5 @@
+import { dismissContentSelections } from '../common/components/bbcode/BBCodeSelectionSession'
+
 export enum FloatingPage {
   NONE = '',
   IMAGE_VIEWER = 'imageViewer',
@@ -42,6 +44,12 @@ export class FloatingLayerStoreClass {
   }
 
   push(page: string): void {
+    /*
+     * 浮层（资料卡 / 图片查看器 / 回复与发帖弹层）接管交互前先收掉正文选区：
+     * API 26 默认外部触摸保留选区，不清会把旧选区带进浮层或留在浮层下方。
+     * 注意：本 store 只服务 UI 浮层，不参与持久化，借用内容选区清理入口不引入数据层依赖。
+     */
+    dismissContentSelections()
     const idx = this.stack.indexOf(page)
     if (idx >= 0) {
       const next = [...this.stack]

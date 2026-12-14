@@ -17,6 +17,10 @@ import { SettingRow } from '../common/components/SettingRow'
 import { getCachedBBNodes, preWarmBatch } from '../parser/bbcode/BBCodeCache'
 import { BBCodeContentView } from '../common/components/BBCodeContentView'
 import { dismissAnalyzerSessions } from '../common/media/ImageAnalyzerSession'
+import {
+  dismissContentSelections,
+  dismissTextSelectionForScrollSource,
+} from '../common/components/bbcode/BBCodeSelectionSession'
 import { openImageViewer, handleForumLink } from '../common/utils/LinkUtils'
 import { PageScope } from '../common/concurrency/PageScope'
 import { Context } from '@kit.AbilityKit'
@@ -179,6 +183,8 @@ export struct ProfilePanel {
 
   /** 结束页面出现会话，使未完成的异步回调失效。 */
   aboutToDisappear(): void {
+    /* 离页时收掉资料页签名等正文选区（API 26 默认不随外部触摸清除）。 */
+    dismissContentSelections()
     this.scope.end()
   }
 
@@ -186,6 +192,8 @@ export struct ProfilePanel {
     if (!this.uidInitialized) {
       return
     }
+    /* 切换用户前收掉旧资料的文本选区与识图选区。 */
+    dismissContentSelections()
     this.profile = null
     this.isFollowing = false
     this.titleScrollEffectProgress = 0
@@ -709,9 +717,13 @@ export struct ProfilePanel {
             this.scrollViewportHeight = newValue.height
           }
         })
+        .onWillScroll((_xOffset: number, _yOffset: number, _state: ScrollState, source: ScrollSource): void => {
+          /* 手动滚动收文本选区；SelectionContainer 自动滚动（OTHER_USER_INPUT）保留选区。 */
+          dismissTextSelectionForScrollSource(source)
+        })
         .onDidScroll((): void => {
           this.syncTitleScrollEffect()
-          /* 签名区里的正文图同样带长按识图：滚动即取消选取态（理由与实现见 ThreadPanel 同一处注释）。 */
+          /* 签名区正文的识图选区不允许跨滚动存活；文本选区按滚动来源在 `onWillScroll` 处理。 */
           dismissAnalyzerSessions()
         })
         .onAppear((): void => {

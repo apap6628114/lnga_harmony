@@ -335,6 +335,8 @@ export struct MutedVideo {
             Image($r('app.media.icon_video_failed'))
               .width(28).height(28).fillColor(AppColors.textTertiary)
             Text('动图加载失败').fontSize(12).fontColor(AppColors.textTertiary).margin({ top: 6 })
+              /* 播放器内部提示不属于正文选区，显式排除。 */
+              .copyOption(CopyOptions.None)
           }
           .width('100%').height('100%')
           .justifyContent(FlexAlign.Center)

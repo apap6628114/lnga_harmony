@@ -22,6 +22,7 @@ import { FavoriteFoldersPanel } from './FavoriteFoldersPanel'
 import { FavoriteSavedPanel } from './FavoriteSavedPanel'
 import { DataManagementPanel } from './DataManagementPanel'
 import { TtsPlayer } from '../common/media/TtsPlayer'
+import { dismissContentSelections } from '../common/components/bbcode/BBCodeSelectionSession'
 
 @Component
 export struct ActivityRouter {
@@ -41,6 +42,11 @@ export struct ActivityRouter {
    * 在顶层帖子被关闭、替换或覆盖时停止帖子朗读。
    */
   private onActivityStackChanged(): void {
+    /*
+     * 入栈（覆盖）不会触发底层页面的 `aboutToDisappear`（ActivityRouter 用 Stack 保留全部页面）；
+     * 出栈/替换同样经过这里。路由栈变化时统一收掉正文选区，避免被覆盖/返回后残留旧选区。
+     */
+    dismissContentSelections()
     const nextThreadEntryId: number = this.resolveActiveThreadEntryId()
     if (this.activeThreadEntryId >= 0 && nextThreadEntryId !== this.activeThreadEntryId) {
       TtsPlayer.stop()

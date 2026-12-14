@@ -51,6 +51,7 @@ import { SavedThreadProgressIndicator } from '../common/components/SavedThreadPr
 import { PidLocateIndicator } from '../common/components/PidLocateIndicator'
 import { Logger, DOMAIN_UI } from '../common/utils/Logger'
 import { enableKeepScreenOn, disableKeepScreenOn } from '../common/managers/ScreenOnManager'
+import { dismissContentSelections } from '../common/components/bbcode/BBCodeSelectionSession'
 
 const logger = new Logger(DOMAIN_UI, 'MainPage')
 
@@ -334,6 +335,14 @@ struct MainPage {
       return true
     }
     return false
+  }
+
+  /**
+   * 路由 `pushUrl` 打开外部页面（如 AI 总结）时本页只隐藏、不销毁：
+   * 统一收掉正文选区，避免返回后残留旧选区。
+   */
+  onPageHide(): void {
+    dismissContentSelections()
   }
 
   build() {

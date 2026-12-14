@@ -159,6 +159,8 @@ export struct AudioPlayer {
       } else if (this.hasError) {
         Text('加载失败').fontSize(12).fontColor(AppColors.textTertiary)
           .margin({ left: 8 })
+          /* 播放器内部提示不属于正文选区，显式排除（防跨节点选区把自定义组件内文案收进去）。 */
+          .copyOption(CopyOptions.None)
       } else {
         Slider({
           value: this.currentTime,
@@ -177,6 +179,8 @@ export struct AudioPlayer {
       if (!this.isLoading && !this.hasError) {
         Text(fmtTime(this.currentTime) + ' / ' + fmtTime(this.duration))
           .fontSize(11).fontColor(AppColors.textTertiary)
+          /* 播放进度文案不属于正文选区，显式排除。 */
+          .copyOption(CopyOptions.None)
       }
     }
     .padding({ left: 6, right: 8, top: 4, bottom: 4 })

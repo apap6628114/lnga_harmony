@@ -46,6 +46,10 @@ import { UIMaterialManager } from '../common/managers/UIMaterialManager'
 import { TitleScrollEffect } from '../common/utils/TitleScrollEffect'
 import { applyBlacklistStateToPosts } from '../common/utils/BlacklistUtils'
 import { dismissAnalyzerSessions } from '../common/media/ImageAnalyzerSession'
+import {
+  dismissContentSelections,
+  dismissTextSelectionForScrollSource,
+} from '../common/components/bbcode/BBCodeSelectionSession'
 import { HoldingHandMonitor, HoldingHandStatus } from '../common/managers/HoldingHandMonitor'
 import { SaveThreadContent } from '../common/dialogs/SaveThreadDialogs'
 import { AiTaskPickerContent } from '../common/dialogs/AiTaskPickerContent'
@@ -491,6 +495,9 @@ export struct ThreadTreePanel {
   }
 
   aboutToDisappear(): void {
+    /* 离页时先收掉所有正文选区（文本选区可能属于任意楼层，且 API 26 默认不随外部触摸清除）；
+       此时子组件仍在树上，控制器可安全清选区。 */
+    dismissContentSelections()
     // 先补记最终阅读位置（此时树模型与滚动状态仍有效），再清理资源
     this.recordTreeProgress()
     clearTimeout(this.progressRecordTimer)
@@ -525,6 +532,8 @@ export struct ThreadTreePanel {
       this.hasInitiallyLoaded = true
       return
     }
+    /* 同一页面实例切到另一帖子前，收掉旧帖的文本选区与识图选区。 */
+    dismissContentSelections()
     // 切换前补记旧帖的最终阅读位置（此时 treeModel/allPosts 仍是旧帖数据）
     this.recordTreeProgress()
     clearTimeout(this.progressRecordTimer)
@@ -3563,11 +3572,17 @@ export struct ThreadTreePanel {
         this.listViewportHeight = newValue.height
       }
     })
+    .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource): void => {
+      /* 手动滚动收文本选区；SelectionContainer 自动滚动（OTHER_USER_INPUT）保留选区，避免跨屏选中被打断。 */
+      if (!this.compensating) {
+        dismissTextSelectionForScrollSource(source)
+      }
+    })
     .onDidScroll((): void => {
       this.syncTitleScrollEffect()
-      /* 正文图的识图选取态不允许跨滚动存活（与列表页一致）：系统在滚动过程中只是把文本
+      /* 正文图片识图选取态不允许跨滚动存活（与列表页一致）：系统在滚动过程中只是把文本
          菜单临时收起、松手又放出来，只有主动拆掉分析器才收得干净。详见
-         `common/media/ImageAnalyzerSession.ets`。
+         `common/media/ImageAnalyzerSession.ets`。文本选区按滚动来源在 `onWillScroll` 处理。
          锚点补偿是程序化滚动，不是用户主动滚动，不应收起选取态。 */
       if (!this.compensating) {
         dismissAnalyzerSessions()

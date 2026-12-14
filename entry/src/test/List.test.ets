@@ -27,6 +27,7 @@ import threadTrackUnitTest from './ThreadTrackUnit.test';
 import topicReadUnitTest from './TopicReadUnit.test';
 import historyReadLedgerUnitTest from './HistoryReadLedgerUnit.test';
 import imageAnalyzerSessionUnitTest from './ImageAnalyzerSession.test';
+import bbCodeSelectionSessionUnitTest from './BBCodeSelectionSession.test';
 import columnLayoutUnitTest from './ColumnLayoutUnit.test';
 import sessionUnitTest from './SessionUnit.test';
 import aiUnitTest from './AiUnit.test';
@@ -88,6 +89,7 @@ export default function testsuite(): void {
   topicReadUnitTest();
   historyReadLedgerUnitTest();
   imageAnalyzerSessionUnitTest();
+  bbCodeSelectionSessionUnitTest();
   columnLayoutUnitTest();
   sessionUnitTest();
   aiUnitTest();

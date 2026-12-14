@@ -11,12 +11,27 @@ import {
   registerAnalyzerSession,
   unregisterAnalyzerSession,
 } from '../media/ImageAnalyzerSession'
+import {
+  dismissTextSelectionForScrollSource,
+  dismissTextSelections,
+  hasActiveTextSelection,
+  registerTextSelectionSession,
+  unregisterTextSelectionSession,
+} from './bbcode/BBCodeSelectionSession'
 import { createTextOnlyAnalyzerOptions } from '../media/ImageAnalyzerOptions'
 import { fetchVideoSize, getCachedVideoSize } from '../media/VideoSizeUtil'
 import { isAnimatedGifMediaUrl } from '../../parser/_shared/AttachUrl'
 import { shouldUsePassive } from '../utils/NetworkUtil'
 import { parsePreviewSize } from '../utils/TopicPreviewUtils'
-import { LengthMetrics } from '@kit.ArkUI'
+/* 注：`SelectionContainerAttribute` 未被源码显式引用，但 ArkUI 编译器解析 `SelectionContainer`
+   组件时会生成对该类型的引用；删除会报 `Cannot find name 'SelectionContainerAttribute'`。 */
+import {
+  LengthMetrics,
+  SelectionContainer,
+  SelectionContainerAttribute,
+  SelectionContainerController,
+  SelectionContainerTextJoinStyle,
+} from '@kit.ArkUI'
 import {
   isInlineNode,
   isInlineRunsBlank,
@@ -203,6 +218,22 @@ export struct BBCodeContentView {
   /** 重新武装分析器的计时器句柄（-1 表示未在计时）。 */
   private analyzerRearmTimer: number = -1
 
+  /**
+   * 跨节点文本选区控制器：接入 `SelectionContainer`，供动作 / 滚动 / 离页时主动清选区。
+   *
+   * API 26 默认 `TextSelectionClearPolicy.KEEP_SELECTED_TEXT_ON_EXTERNAL_TOUCH`，系统不会因
+   * 点击别处或滚动自动收起选区；本组件的 `clearTextSelection` 通过它统一收口。
+   */
+  private selectionController: SelectionContainerController = new SelectionContainerController()
+  /** 当前文本选区会话句柄（0 表示本组件当前没有选区）。 */
+  private selectionSessionToken: number = 0
+  /** 本次触摸按下前是否已有文本选区（含其它正文组件的选区）。 */
+  private selectionActiveBeforeTouch: boolean = false
+  /** 本次触摸期间选区是否发生变化（拖动选区手柄 / 重新长按选词都算，抬手不得误清）。 */
+  private selectionChangedInTouch: boolean = false
+  /** 本次触摸是否由长按文字新建过选区：用于抑制长按抬手后误触链接 / 折叠点击。 */
+  private selectionCreatedInTouch: boolean = false
+
   /** 当前内容内可供图片查看器浏览的地址。 */
   private allImageUrls: string[] = []
   /** 按节点组与继承样式缓存的内联渲染结果。 */
@@ -283,6 +314,13 @@ export struct BBCodeContentView {
     this.analyzerSessionToken = 0
     this.analyzerSessionActive = false
     this.analyzerSessionSrc = ''
+    /*
+     * 组件销毁时若仍持有选区，先清系统选区再退场：覆盖签名展开/收起、内容重建、列表回收等
+     * 不经过宿主页面级清理的销毁路径；无选区时只做登记表退场（`clearTextSelection` 内部先注销）。
+     */
+    if (this.selectionSessionToken !== 0) {
+      this.clearTextSelection()
+    }
   }
 
   /**
@@ -373,11 +411,16 @@ export struct BBCodeContentView {
   }
 
   /**
-   * 正文根容器触摸：点击正文任意位置（含链接、折叠块、动态照片角标等可点元素）都取消识图选取态。
+   * 正文根容器触摸：点击正文任意位置（含链接、折叠块、动态照片角标等可点元素）都取消选取态。
    *
    * 用 `onTouch` 而不是 `onClick`：点击本身是手势，父子组件绑定的同类手势会**竞争**且只有一个能
    * 响应（正文内每个可点元素都自带 onClick），而触摸事件沿响应链自叶向根**冒泡**，根容器必定收得到，
    * 一处即可覆盖全部可点元素。
+   *
+   * 文本选区与图片识图选区共用这个入口，但清理时机不同：
+   *  - 图片识图：任何非图片起点的抬手都清（`dismissAnalyzerSessions`）；
+   *  - 文本选区：只在"按下前已有选区、且本次触摸没有改变选区"的纯点击上清。长按新建选区、
+   *    拖动选区手柄、重新长按选词都会改变选区，此时抬手若清会把刚建立的选区误杀。
    *
    * @param event 触摸事件
    */
@@ -391,6 +434,9 @@ export struct BBCodeContentView {
       /* 抑制标记只对"紧跟着那一次 Up 的点击"有效：新的一次按下即作废（分析器若把 Up 与 onClick
          一起吃掉，标记不会外泄到之后的点击上）。 */
       this.suppressImageTap = false
+      this.selectionActiveBeforeTouch = this.selectionSessionToken !== 0 || hasActiveTextSelection()
+      this.selectionChangedInTouch = false
+      this.selectionCreatedInTouch = false
       return
     }
     if (event.type === TouchType.Up) {
@@ -398,12 +444,104 @@ export struct BBCodeContentView {
          其余位置（正文文字、链接、折叠块、角标…）一律取消选取态。 */
       if (!this.touchStartedOnImage) {
         dismissAnalyzerSessions()
+        if (this.selectionActiveBeforeTouch && !this.selectionChangedInTouch) {
+          dismissTextSelections()
+        }
       }
       this.touchStartedOnImage = false
       return
     }
     if (event.type === TouchType.Cancel) {
       this.touchStartedOnImage = false
+    }
+  }
+
+  /**
+   * 响应 `SelectionContainer` 的选区变化回调。
+   *
+   * 不把选区内容放进 `@State`：拖动选字时该回调高频触发，写入状态会让整个正文反复重渲染。
+   * 这里只维护"是否有选区"的私有标记与全局会话登记。
+   *
+   * @param parts 当前被选中的各 Text 文本片段（按视觉顺序；空数组表示选区已消失）
+   */
+  private handleTextSelectionChange(parts: Array<string>): void {
+    this.selectionChangedInTouch = true
+    if (parts.length > 0) {
+      this.selectionCreatedInTouch = true
+      this.beginTextSelectionSession()
+      return
+    }
+    this.endTextSelectionSession()
+  }
+
+  /**
+   * 建立文本选区会话：收掉图片识图与其它正文组件的文本选区，再登记本组件。
+   *
+   * 同一组件连续回调不重复登记（句柄非 0 即已登记）；选区扩大/移动只更新系统选区，不重复收口。
+   */
+  private beginTextSelectionSession(): void {
+    if (this.selectionSessionToken !== 0) {
+      return
+    }
+    /* 文本选区与图片识图选取态互斥：长按文字进入选区时把识图会话收掉（含其它楼层的图）。 */
+    dismissAnalyzerSessions()
+    /* 同一时刻只允许一份文本选区：先收掉其它正文组件的选区，再登记本组件。 */
+    dismissTextSelections()
+    this.selectionSessionToken = registerTextSelectionSession((): void => {
+      this.clearTextSelection()
+    })
+  }
+
+  /**
+   * 注销当前文本选区会话（不触碰系统选区）。
+   */
+  private endTextSelectionSession(): void {
+    if (this.selectionSessionToken === 0) {
+      return
+    }
+    unregisterTextSelectionSession(this.selectionSessionToken)
+    this.selectionSessionToken = 0
+  }
+
+  /**
+   * 清除系统选区并注销会话。
+   *
+   * 由全局清理入口（滚动 / 离页 / 复用 / 动作）回调；先注销再清系统选区，系统随后回报的空选区
+   * 回调不会重复注销，也不会被当作"本次触摸改变了选区"。
+   */
+  private clearTextSelection(): void {
+    this.endTextSelectionSession()
+    this.selectionController.clearTextSelection()
+  }
+
+  /**
+   * 长按选字抬手后，抑制同一次触摸紧随其后的链接 / 折叠点击。
+   *
+   * 系统是否会在文字长按成立后继续派发 `Span.onClick` / 行 `onClick` 官方未说明；若派发且不拦截，
+   * 用户刚拉出的选区会被一次跳转 / 折叠动作清掉。标记在下一次按下时复位，普通点击不受影响。
+   *
+   * @returns 是否应吞掉本次点击
+   */
+  private consumeSelectionGestureClick(): boolean {
+    if (!this.selectionCreatedInTouch) {
+      return false
+    }
+    this.selectionCreatedInTouch = false
+    return true
+  }
+
+  /**
+   * 正文链接点击：先收掉文本选区再交给宿主回调（选区存在时动作先清选区再执行）。
+   *
+   * @param href 链接地址
+   */
+  private handleLinkTap(href: string): void {
+    if (this.consumeSelectionGestureClick()) {
+      return
+    }
+    dismissTextSelections()
+    if (href.length > 0) {
+      this.onLinkClick(href)
     }
   }
 
@@ -532,6 +670,8 @@ export struct BBCodeContentView {
    * @param src 会话归属的图片地址
    */
   private beginAnalyzerSession(src: string): void {
+    /* 图片识图与文本选区互斥：进入识图选取态前先收掉文本选区。 */
+    dismissTextSelections()
     unregisterAnalyzerSession(this.analyzerSessionToken)
     this.analyzerSessionActive = true
     this.analyzerSessionSrc = src
@@ -570,6 +710,9 @@ export struct BBCodeContentView {
    * @param src 被点击图片的地址
    */
   private handleImageTap(src: string): void {
+    /* 点击图片属于正文内动作：先收掉文本选区再走图片自己的点击分流。
+       长按识图成立时已由 `beginAnalyzerSession` 收掉文本选区，这里多数是空操作。 */
+    dismissTextSelections()
     if (this.suppressImageTap) {
       /* 图片 Up 上已经取消过会话（分析器浮层可能连 onClick 一起吃掉，所以取消不能只挂在这里）。 */
       this.suppressImageTap = false
@@ -712,16 +855,37 @@ export struct BBCodeContentView {
 
   /** 构建 BBCode 根布局。 */
   build() {
-    Column() {
-      if (this.nodes.length > 0) {
-        this.RenderChildren(this.nodes, new RenderContext())
+    SelectionContainer({ controller: this.selectionController }) {
+      Column() {
+        if (this.nodes.length > 0) {
+          this.RenderChildren(this.nodes, new RenderContext())
+        }
       }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      /* 触摸事件沿响应链自叶向根冒泡，根容器一处即可覆盖正文内全部可点元素（见 `onContentTouch`）。 */
+      .onTouch((event: TouchEvent): void => {
+        this.onContentTouch(event)
+      })
     }
     .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    /* 触摸事件沿响应链自叶向根冒泡，根容器一处即可覆盖正文内全部可点元素（见 `onContentTouch`）。 */
-    .onTouch((event: TouchEvent): void => {
-      this.onContentTouch(event)
+    /*
+     * 跨节点长按选字（API 26 `SelectionContainer`）：
+     *  - 容器默认布局为 Stack，内层必须保留 Column；正文块级容器 / Text 结构完全不变。
+     *  - 白名单逐 Text 显式声明：正文类 Text 设 `LocalDevice`，UI 文案（折叠箭头 / "点击展开"、
+     *    列表项目符号、图片占位提示、黑名单提示、Flash/骰子、媒体组件文案等）显式 `None`；
+     *    容器 `copyOption` 设 `LocalDevice` 保证跨节点复制开启，子 Text 显式配置优先于容器。
+     *    后续新增正文内 Text 时必须显式声明 copyOption，不要依赖容器继承。
+     *  - 选区文本按 Text 视觉顺序拼接，跨 Text 默认插换行（`NEWLINE`）。
+     *  - 高亮 / 手柄用主题色；项目未申请 VIBRATE 权限，触控反馈显式关闭，避免无权限静默失败。
+     */
+    .copyOption(CopyOptions.LocalDevice)
+    .textJoinStyle(SelectionContainerTextJoinStyle.NEWLINE)
+    .caretColor(AppColors.primary)
+    .selectedBackgroundColor(AppColors.primary)
+    .enableHapticFeedback(false)
+    .onTextSelectionChange((parts: Array<string>): void => {
+      this.handleTextSelectionChange(parts)
     })
   }
 
@@ -820,11 +984,11 @@ export struct BBCodeContentView {
           .lineHeight(inlineGroupLineHeight(this.getInlineRuns(group.nodes, ctx), ctx, this.contentFontSize))
           .width('100%')
           .textAlign(ctx.textAlign)
-          /* 长按选字：`Text` 的 `copyOption` 默认 `CopyOptions.None`（`component/text.d.ts`），
-             不设这一行正文长按毫无响应。`LocalDevice` 让选中文字除应用内粘贴外还能粘贴到
-             其他应用（`InApp` 只能应用内）。选中的是**这一个 `Text` 内的字符**：正文按段落 /
-             内联组拆成多个 `Text`，故一段一个选区、不能跨段连续选——这是渲染模型的边界，
-             要跨块选择须重构成单 `Text` 承载全文，成本远高于收益。
+          /* 长按选字：`Text` 的 `copyOption` 默认 `CopyOptions.None`，本组件根部的
+             `SelectionContainer` 负责跨节点选区；这里显式 `LocalDevice` 声明正文类文本进入
+             选区白名单，也让选中文字除应用内粘贴外还能粘贴到其他应用
+             （`InApp` 只能应用内）。块级容器与每块 Text 的结构保持不变；跨段 / 跨块连续选择
+             由 `SelectionContainer` 按 Text 视觉顺序聚合，不再受"单个 Text 一个选区"限制。
              `draggable(false)`：`copyOption` 非 None 时系统默认「选中文字可拖拽」，在滚动列表里
              等于多一条拖拽抢占长按/滑动的手势通道，显式关掉。 */
           .copyOption(CopyOptions.LocalDevice)
@@ -872,7 +1036,7 @@ export struct BBCodeContentView {
           color: AppColors.primary
         })
         .onClick(() => {
-          if (run.href.length > 0) this.onLinkClick(run.href)
+          this.handleLinkTap(run.href)
         })
     } else {
       Span(run.text)
@@ -934,13 +1098,16 @@ export struct BBCodeContentView {
         .fontSize(15).fontColor(AppColors.primary)
         .decoration({ type: TextDecorationType.Underline, color: AppColors.primary })
         .margin({ top: 6, bottom: 4 })
+        /* 占位文案不参与正文选区：显式 None 纳入排除清单。 */
+        .copyOption(CopyOptions.None)
         .onClick(() => {
-          if (node.href.length > 0) this.onLinkClick(node.href)
+          this.handleLinkTap(node.href)
         })
     } else if (node.type === BBNodeType.DICE) {
       Row() {
         Image($r('app.media.icon_dice')).width(15).height(15).fillColor(AppColors.textPrimary).margin({ right: 4 })
         Text('骰子').fontSize(15).fontColor(AppColors.textPrimary)
+          .copyOption(CopyOptions.None)
       }
     } else if (node.type === BBNodeType.WARN) {
       this.RenderWarn(node, this.makeBlockCtx(node, ctx))
@@ -1113,7 +1280,10 @@ export struct BBCodeContentView {
         .borderRadius(6)
         .backgroundColor(AppColors.bgSecondary)
 
-        Text(videoSrc.length > 0 ? '点击查看动态照片' : '点击查看图片').fontSize(13).fontColor(AppColors.textTertiary).margin({ left: 8 })
+        Text(videoSrc.length > 0 ? '点击查看动态照片' : '点击查看图片')
+          .fontSize(13).fontColor(AppColors.textTertiary).margin({ left: 8 })
+          /* 占位提示不是正文：不参与跨节点选区。 */
+          .copyOption(CopyOptions.None)
       }
       .padding({ left: 10, right: 10 })
       .height(40)
@@ -1238,6 +1408,7 @@ export struct BBCodeContentView {
           .position({ x: 6, y: 6 })
           .accessibilityText('播放动态照片')
           .onClick(() => {
+            dismissTextSelections()
             this.playingMovingPhotoSrc = src
           })
         }
@@ -1274,6 +1445,8 @@ export struct BBCodeContentView {
             .width('100%')
             .textAlign(TextAlign.Center)
             .padding({ top: 8, bottom: 8 })
+            /* 黑名单占位提示不是正文：不参与跨节点选区。 */
+            .copyOption(CopyOptions.None)
         } else {
           this.RenderChildren(splitQuoteChildren(node.children).body, this.makeQuoteCtx(ctx))
         }
@@ -1489,16 +1662,23 @@ export struct BBCodeContentView {
           .fontSize(14)
           .fontColor(AppColors.primary)
           .fontWeight(FontWeight.Medium)
+          /* 折叠展开/收起箭头是装饰符号，不参与选区。 */
+          .copyOption(CopyOptions.None)
         Text(node.title)
           .fontSize(14)
           .fontColor(AppColors.textSecondary)
           .fontWeight(FontWeight.Medium)
           .layoutWeight(1)
+          /* 折叠标题属于正文内容（白名单成员）：可跨节点选字。 */
+          .copyOption(CopyOptions.LocalDevice)
+          .draggable(false)
         if (!this.collapseKeys.has(node.title)) {
           Text('点击展开')
             .fontSize(11)
             .fontColor(AppColors.textTertiary)
             .margin({ right: 4 })
+            /* 操作提示不是正文：不参与选区。 */
+            .copyOption(CopyOptions.None)
         }
       }
       .width('100%')
@@ -1506,6 +1686,12 @@ export struct BBCodeContentView {
       .backgroundColor(AppColors.bgSecondary)
       .borderRadius(8)
       .onClick(() => {
+        /* 长按折叠标题选字后若系统仍派发点击，吞掉本次点击，别把刚建立的选区折叠掉。 */
+        if (this.consumeSelectionGestureClick()) {
+          return
+        }
+        /* 普通点击折叠区：先收掉正文选区，再执行展开/收起。 */
+        dismissTextSelections()
         if (this.collapseKeys.has(node.title)) {
           this.collapseKeys.delete(node.title)
         } else {
@@ -1559,7 +1745,11 @@ export struct BBCodeContentView {
     .borderRadius(8)
     .backgroundColor(AppColors.bgSecondary)
     .align(Alignment.TopStart)
-    /* 正文内的横向滚动同样是"非识图交互"：拖动代码块即收掉选区（无会话时是一次空数组判断）。 */
+    /* 代码块横向滚动：手动滚动清文本选区；选区拖到边缘触发的自动滚动保留选区，
+       不能在这里无差别清文本选区。识图选区仍随滚动收掉（无会话时是空表判断）。 */
+    .onWillScroll((_xOffset: number, _yOffset: number, _state: ScrollState, source: ScrollSource): void => {
+      dismissTextSelectionForScrollSource(source)
+    })
     .onDidScroll((): void => {
       dismissAnalyzerSessions()
     })
@@ -1583,6 +1773,8 @@ export struct BBCodeContentView {
               .lineHeight(inlineLineHeight(ctx, this.contentFontSize))
               .width(16)
               .textAlign(TextAlign.Start)
+              /* 项目符号是列表装饰，不属于可复制正文（与"项目符号不参与"的既有约定一致）。 */
+              .copyOption(CopyOptions.None)
             if (child.children.length > 0) {
               Column() {
                 this.RenderChildren(child.children, this.makeListItemCtx(ctx))
@@ -1759,7 +1951,10 @@ export struct BBCodeContentView {
       .scrollBar(BarState.Auto)
       .width('100%')
       .margin({ top: 6, bottom: 4 })
-      /* 宽表的横向滚动同代码块：拖动即收掉识图选区（无会话时是一次空数组判断）。 */
+      /* 宽表横向滚动同代码块：手动滚动清文本选区，选区自动滚动保留；识图选区随滚动收掉。 */
+      .onWillScroll((_xOffset: number, _yOffset: number, _state: ScrollState, source: ScrollSource): void => {
+        dismissTextSelectionForScrollSource(source)
+      })
       .onDidScroll((): void => {
         dismissAnalyzerSessions()
       })

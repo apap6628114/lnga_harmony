@@ -3,6 +3,7 @@ import { parseAlterinfoTs, formatTimestampCST } from '../utils/Utils'
 import { resolveFloorSubject } from '../utils/ThreadTreeBuilder'
 import { getCachedBBNodes } from '../../parser/bbcode/BBCodeCache'
 import { BBCodeContentView } from './BBCodeContentView'
+import { dismissContentSelections } from './bbcode/BBCodeSelectionSession'
 import { PostInfo } from '../../model/PostInfo'
 import { VoteResult } from '../../model/NgaApiResults'
 import { PostItemHeader } from './post-item/PostItemHeader'
@@ -83,6 +84,8 @@ export struct PostItem {
   @Prop showContent: boolean = true
 
   aboutToReuse(params: Record<string, Object>): void {
+    /* 列表复用同一楼层实例前收掉正文选区，避免旧楼选区跟到新内容上。 */
+    dismissContentSelections()
     this.sigExpanded = false
   }
 

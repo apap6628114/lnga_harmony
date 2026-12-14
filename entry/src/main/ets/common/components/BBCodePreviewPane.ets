@@ -14,6 +14,7 @@ import { common } from '@kit.AbilityKit'
 import { BBNode, BBNodeType } from '../../model/BBCodeNode'
 import { parseBBCode } from '../../parser/bbcode/parser'
 import { BBCodeContentView } from './BBCodeContentView'
+import { dismissTextSelectionForScrollSource } from './bbcode/BBCodeSelectionSession'
 import { handleForumLink } from '../utils/LinkUtils'
 import { AppColors } from '../constants/Constants'
 import { UIMaterialManager } from '../managers/UIMaterialManager'
@@ -116,5 +117,9 @@ export struct BBCodePreviewPane {
     .borderRadius(16)
     .attributeModifier(UIMaterialManager.dialogFieldMaterial)
     .align(Alignment.TopStart)
+    /* 预览区滚动：手动滚动收文本选区；选区拖到边缘触发的自动滚动保留选区（详见 BBCodeSelectionSession）。 */
+    .onWillScroll((_xOffset: number, _yOffset: number, _state: ScrollState, source: ScrollSource): void => {
+      dismissTextSelectionForScrollSource(source)
+    })
   }
 }

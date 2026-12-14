@@ -24,6 +24,10 @@ import { bumpAppStorageVersion } from '../common/utils/AppStorageVersion'
 import { resolveKeyboardAppearance } from '../common/utils/KeyboardAppearanceUtils'
 import { BBCodeContentView } from '../common/components/BBCodeContentView'
 import { dismissAnalyzerSessions } from '../common/media/ImageAnalyzerSession'
+import {
+  dismissContentSelections,
+  dismissTextSelectionForScrollSource,
+} from '../common/components/bbcode/BBCodeSelectionSession'
 import { getCachedBBNodes } from '../parser/bbcode/BBCodeCache'
 
 @Component
@@ -81,10 +85,14 @@ export struct MessageDetailPanel {
    * 驱动通知面板私信 Tab 静默刷新（回复/已读变化后列表及时同步）。
    */
   aboutToDisappear(): void {
+    /* 离页时收掉所有正文选区（文本选区可能属于任意消息，且 API 26 默认不随外部触摸清除）。 */
+    dismissContentSelections()
     bumpAppStorageVersion(KEY_MESSAGE_VERSION)
   }
 
   private onMidChanged(): void {
+    /* 切换私信会话前收掉旧会话的文本选区与识图选区。 */
+    dismissContentSelections()
     this.messages = []
     this.messagesDataSource.clear()
     this.hasError = false
@@ -328,9 +336,13 @@ export struct MessageDetailPanel {
               this.listViewportHeight = newValue.height
             }
           })
+          .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource): void => {
+            /* 手动滚动收文本选区；SelectionContainer 自动滚动（OTHER_USER_INPUT）保留选区。 */
+            dismissTextSelectionForScrollSource(source)
+          })
           .onDidScroll((): void => {
             this.syncTitleScrollEffect()
-            /* 消息里的正文图同样带长按识图：滚动即取消选取态（理由与实现见 ThreadPanel 同一处注释）。 */
+            /* 消息正文的识图选区不允许跨滚动存活；文本选区按滚动来源在 `onWillScroll` 处理。 */
             dismissAnalyzerSessions()
           })
           .onAppear((): void => {

@@ -39,6 +39,10 @@ import { PostItem } from '../common/components/PostItem'
 import { PostInfoDataSource } from '../common/datasource/LazyDataSource'
 import { LoadingStateView, ErrorStateView } from '../common/components/PageStateView'
 import { dismissAnalyzerSessions } from '../common/media/ImageAnalyzerSession'
+import {
+  dismissContentSelections,
+  dismissTextSelectionForScrollSource,
+} from '../common/components/bbcode/BBCodeSelectionSession'
 import { floatingLayerStore, FloatingPage } from '../store/FloatingLayerStore'
 import { replyManager, ReplyType } from '../common/managers/ReplyManager'
 import { withTimeout } from '../common/utils/TimeoutUtils'
@@ -430,6 +434,9 @@ export struct ThreadPanel {
   }
 
   aboutToDisappear(): void {
+    /* 离页时先收掉所有正文选区（文本选区可能属于任意楼层，且 API 26 默认不随外部触摸清除）；
+       此时子组件仍在树上，控制器可安全清选区。 */
+    dismissContentSelections()
     // 先补记最终阅读位置（此时列表与滚动状态仍有效），再清理资源
     this.recordReadingProgress()
     clearTimeout(this.progressRecordTimer)
@@ -463,6 +470,8 @@ export struct ThreadPanel {
       this.hasInitiallyLoaded = true
       return
     }
+    /* 同一页面实例切到另一帖子前，收掉旧帖的文本选区与识图选区。 */
+    dismissContentSelections()
     // 切换帖子前补记旧帖的最终阅读位置（此时 mgr.posts 仍是旧帖数据）
     this.recordReadingProgress()
     clearTimeout(this.progressRecordTimer)
@@ -2503,12 +2512,19 @@ export struct ThreadPanel {
             this.listViewportHeight = newValue.height
           }
         })
+        .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource): void => {
+          /* 手动拖拽 / 惯性 / 滚动条滚动时收文本选区；SelectionContainer 拖选区手柄到边缘触发的
+             自动滚动（ScrollSource.OTHER_USER_INPUT）必须保留选区，否则到边界第一帧就会把选区清掉。
+             详见 `common/components/bbcode/BBCodeSelectionSession.ets`。 */
+          dismissTextSelectionForScrollSource(source)
+        })
         .onDidScroll((): void => {
           this.syncTitleScrollEffect()
-          /* 正文图的识图选取态不允许跨滚动存活：系统在滚动过程中只是把文本菜单临时收起、
+          /* 正文图片识图选取态不允许跨滚动存活：系统在滚动过程中只是把文本菜单临时收起、
              松手又放出来，只有主动拆掉分析器才收得干净。选取态可能属于**任意楼层**（滚动
              起点甚至不在那一层），所以走全局登记表而不是组件内自查；无会话时本调用只是
-             一次空数组判断，逐帧调用没有开销。详见 `common/media/ImageAnalyzerSession.ets`。 */
+             一次空数组判断，逐帧调用没有开销。文本选区按滚动来源在 `onWillScroll` 中处理
+             （手动滚动清、选区自动滚动保留）。详见 `common/media/ImageAnalyzerSession.ets`。 */
           dismissAnalyzerSessions()
         })
         .onAppear((): void => {
