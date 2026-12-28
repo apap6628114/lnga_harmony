@@ -5,13 +5,18 @@ import { SettingsState } from '../SettingsState'
  * 阅读设置域子 store。
  *
  * 承载帖子翻页模式（无缝 / 分页）、帖子阅读样式（列表 / 递进树）、向前预加载页数，
- * 以及是否记录帖子阅读进度（开启后下次进入自动恢复阅读位置）字段及其 setter。
+ * 以及是否记录帖子阅读进度字段及其 setter。
  */
 export class ReadingSettings {
   private ctx: SettingsContext
 
   constructor(ctx: SettingsContext) {
     this.ctx = ctx
+  }
+
+  setSwipePageEnabled(v: boolean): void {
+    this.ctx.state.swipePageEnabled = v
+    this.ctx.persist()
   }
 
   setThreadNavMode(v: string): void {
@@ -31,6 +36,11 @@ export class ReadingSettings {
     this.ctx.persist()
   }
 
+  setAutoResumeReading(v: boolean): void {
+    this.ctx.state.autoResumeReading = v
+    this.ctx.persist()
+  }
+
   /** 设置是否记录帖子阅读进度 */
   setRecordReadingProgress(enabled: boolean): void {
     this.ctx.state.recordReadingProgress = enabled
@@ -39,6 +49,7 @@ export class ReadingSettings {
 
   /** 从持久化对象加载阅读字段 */
   load(saved: SettingsState): void {
+    this.ctx.state.swipePageEnabled = saved.swipePageEnabled === true
     if (saved.threadNavMode !== undefined) this.ctx.state.threadNavMode = saved.threadNavMode
     if (saved.threadRenderMode !== undefined) this.ctx.state.threadRenderMode = saved.threadRenderMode
     if (saved.prefetchPageCount !== undefined) {
@@ -47,5 +58,6 @@ export class ReadingSettings {
     if (saved.recordReadingProgress !== undefined) {
       this.ctx.state.recordReadingProgress = saved.recordReadingProgress
     }
+    this.ctx.state.autoResumeReading = saved.autoResumeReading === true
   }
 }

@@ -65,6 +65,8 @@ export struct SettingsPanel {
   @State imageStrategyBadge: string = '始终加载'
   @State threadNavBadge: string = '无缝加载'
   @State private threadRenderBadge: string = '列表'
+  @State private progressEnabled: boolean = appStore.settings.recordReadingProgress
+  @State private pagedReading: boolean = appStore.settings.threadNavMode === ThreadNavMode.PAGE
   @State prefetchPageBadge: string = '1 页'
   @State aiProviderBadge: string = '未配置 AI'
   /** 标题栏渐变模糊与偏色的滚动联动进度。 */
@@ -421,6 +423,7 @@ export struct SettingsPanel {
       parseInt(appStore.settings.threadNavMode),
       (v: number): void => {
         appStore.settingsStore.setThreadNavMode(String(v))
+        this.pagedReading = String(v) === ThreadNavMode.PAGE
         this.threadNavBadge = this.threadNavLabel(String(v))
       }
     )
@@ -665,6 +668,19 @@ export struct SettingsPanel {
 
     SettingGroupDivider()
 
+    SettingToggleRow({
+      iconRes: $r('app.media.settings_thread_navigation'), iconColor: SettingsIconColors.threadNavigation,
+      label: '左右滑动翻页',
+      isOn: appStore.settings.swipePageEnabled,
+      onChange: (v: boolean) => {
+        appStore.settingsStore.setSwipePageEnabled(v)
+      }
+    })
+    .enabled(this.pagedReading)
+    .opacity(this.pagedReading ? 1 : 0.4)
+
+    SettingGroupDivider()
+
     SettingPickerRow({
       iconRes: $r('app.media.settings_page_prefetch'), iconColor: SettingsIconColors.pagePrefetch, label: '预加载页数',
       badgeText: this.prefetchPageBadge,
@@ -678,11 +694,25 @@ export struct SettingsPanel {
     SettingToggleRow({
       iconRes: $r('app.media.settings_reading_progress'), iconColor: SettingsIconColors.readingProgress,
       label: '记录阅读进度',
-      isOn: appStore.settings.recordReadingProgress,
+      isOn: this.progressEnabled,
       onChange: (v: boolean) => {
+        this.progressEnabled = v
         appStore.settingsStore.setRecordReadingProgress(v)
       }
     })
+
+    SettingGroupDivider()
+
+    SettingToggleRow({
+      iconRes: $r('app.media.settings_reading_progress'), iconColor: SettingsIconColors.readingProgress,
+      label: '自动恢复阅读位置',
+      isOn: appStore.settings.autoResumeReading,
+      onChange: (v: boolean) => {
+        appStore.settingsStore.setAutoResumeReading(v)
+      }
+    })
+    .enabled(this.progressEnabled)
+    .opacity(this.progressEnabled ? 1 : 0.4)
   }
 
   /** 「显示与加载」组：先定加载策略，再定显示什么（三个与图片/正文显示相关的项相邻）。 */

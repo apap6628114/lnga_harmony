@@ -120,6 +120,20 @@ export class ThreadPaginationManager extends PaginationManager {
     if (page !== this.getNextPage()) {
       return []
     }
+    return this.extendTail(rawPosts, page, totalPages)
+  }
+
+  /** 刷新已读末页时补齐该页新增楼层，跨页之前先保留旧页尾的位置。 */
+  refreshTail(rawPosts: PostInfo[], page: number, totalPages: number): PostInfo[] {
+    if (page !== this.loadedPageEnd) return []
+    return this.extendTail(rawPosts, page, totalPages)
+  }
+
+  updatePageCount(totalPages: number): void {
+    this.applyState(this.loadedPageEnd, Math.max(this.loadedPageEnd, totalPages))
+  }
+
+  private extendTail(rawPosts: PostInfo[], page: number, totalPages: number): PostInfo[] {
     const added: PostInfo[] = this.collectNewPosts(rawPosts)
     if (added.length > 0) {
       const combinedPosts: PostInfo[] = this.posts.concat(added)
