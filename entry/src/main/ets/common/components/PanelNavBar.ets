@@ -1,4 +1,4 @@
-import { routerStore } from '../../store/RouterStore'
+import { routerStore, Screen } from '../../store/RouterStore'
 import {
   AppColors,
   NAV_BAR_H,
@@ -11,6 +11,12 @@ import {
 import { UIMaterialManager } from '../managers/UIMaterialManager'
 import { TitleScrollEffect } from '../utils/TitleScrollEffect'
 import { HdsMaterialHost } from './HdsMaterialHost'
+
+// 左右各扩展半个按钮间距，两个 36vp 的图标各有 44vp 热区，边缘相接。
+const TITLE_ACTION_REGION: Rectangle = {
+  x: -TITLE_ACTION_BUTTON_GAP / 2, y: -TITLE_ACTION_BUTTON_GAP / 2,
+  width: TITLE_POD_SIZE + TITLE_ACTION_BUTTON_GAP, height: TITLE_POD_SIZE + TITLE_ACTION_BUTTON_GAP
+}
 
 /**
  * 标题栏菜单项。
@@ -61,6 +67,7 @@ export interface NavBarMenuItem {
 export struct PanelNavBar {
   /** 标题文本。 */
   @Prop title: string = ''
+  @Prop showNotifications: boolean = false
   /** 系统状态栏高度。 */
   @StorageProp('statusBarHeight') statusBarHeight: number = 0
   /** 自定义返回操作。 */
@@ -124,21 +131,14 @@ export struct PanelNavBar {
    *    真机现象是**图标整体偏下**（三颗按钮一致）。写成 `'100%'` 后容器高度 = 内容区高度，图标由
    *    `alignContent(Center)` 居中于内容区，即与材质块同心；这与 `ThreadPanel` 回复按钮（真机实测
    *    "图标中心 = 材质块中心"）的写法完全一致。角标不再用 `position`，见 `iconPodContent`。
-   * 3. **宿主 `onTap` 与内容子元素交互二选一**：这里**一律不传宿主 `onTap`**，动作 / 菜单 / 无障碍
-   *    名称全部挂在内容节点上——与迁移前 `.onClick` / `.bindMenu` 的行为、可聚焦性与无障碍语义
-   *    逐条等价，也避免"宿主 `onTabBarClick` + 子元素 `onClick`"双触发。代价是拿不到 HDS 页签项
-   *    自带的点击反馈（迁移前的自绘玻璃本来也没有按压动画）。
+   * 3. 消息和菜单只由外层按钮接收触摸，HDS 内容仅负责显示。其他按钮仍使用内容节点点击。
    *
    * ## 真机核对记录
    *
    * - **已核对**：36×36 材质块按 `TITLE_POD_SIZE` 正常显示（未被 HDS 规范撑大或截断）；图标**曾
    *   整体偏下**（原因与修法见约定 2），内容容器改 `'100%'` 后居中。
    * - 待核对：角标是否被 HDS 页签项裁切（角标锚在图标右上角、向图标外溢出最多 9vp）；
-   * - 绑菜单那颗：菜单是否仍落在按钮下方、右边缘与之对齐——锚点从自绘底板换成了材质块**内部**的
-   *   内容节点，多列路由下的锚点几何必须重新确认（`docs/UI_COMPONENT_MIGRATION.md` §7.7 记的是
-   *   同一类坑，那次连挂错三层才定位到"锚点必须是标题栏里那颗真实按钮"）；
-   * - 无障碍朗读是否仍落到按钮上（`accessibilityText` 挂在持有 `onClick` / `bindMenu` 的内容节点上，
-   *   应仍可聚焦）。
+   * - 待核对：多列布局下菜单与外层按钮右边缘对齐，读屏只聚焦一次。
    *
    * 图标与颜色、角标一样通过 this 读取状态变量，而不是按值传入：
    * @Builder 私有构建函数按值传递时，参数（状态变量）变化不会触发 UI 刷新，
@@ -159,20 +159,20 @@ export struct PanelNavBar {
     onTap: () => void
   ) {
     if (this.hasMenu && !isBack && isSecondary === this.menuOnSecondary) {
-      // 只有这一颗按钮绑定菜单，避免给返回 / 铃铛等按钮挂上无意义的菜单
-      HdsMaterialHost({ barWidth: TITLE_POD_SIZE, barHeight: TITLE_POD_SIZE }) {
-        Stack() {
-          this.iconPodContent(isBack, isSecondary)
-        }
-        .width('100%').height('100%')
-        .alignContent(Alignment.Center)
-        .accessibilityText(accessibilityText)
-        .onClick(onTap)
-        // 两参形式：菜单开合完全交给系统（点锚点开合、点区域外关闭），本地**不持有显隐状态**。
-        // 受控形式需要"本地布尔取反 + 系统关闭时回写"两个真源，二者在"点锚点本身"这条路径上会
-        // 互相打架（结果取决于系统是否把该次点击透传给锚点）——这是踩过的坑，不要再改回一参形式。
-        .bindMenu(this.navBarMenu(), this.navBarMenuOptions())
+      // 菜单直接锚定外层按钮，避免给同一热区同时注册空点击和菜单手势。
+      Button({ type: ButtonType.Circle }) {
+        TitleActionFace({
+          icon: this.resolveIcon(false, isSecondary),
+          tint: this.resolveIconColor(false, isSecondary),
+          count: this.resolveBadgeCount(isSecondary)
+        })
       }
+      .width(TITLE_POD_SIZE).height(TITLE_POD_SIZE).padding(0).clip(false)
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Block)
+      .responseRegion(TITLE_ACTION_REGION)
+      .accessibilityText(accessibilityText || '更多')
+      .bindMenu(this.navBarMenu(), this.navBarMenuOptions())
     } else {
       HdsMaterialHost({ barWidth: TITLE_POD_SIZE, barHeight: TITLE_POD_SIZE }) {
         Stack() {
@@ -220,27 +220,11 @@ export struct PanelNavBar {
    */
   @Builder
   iconPodContent(isBack: boolean, isSecondary: boolean) {
-    Stack({ alignContent: Alignment.Center }) {
-      Image(this.resolveIcon(isBack, isSecondary)).width(18).height(18).objectFit(ImageFit.Contain)
-        .fillColor(this.resolveIconColor(isBack, isSecondary))
-        .draggable(false)
-      if (!isBack && this.resolveBadgeCount(isSecondary) > 0) {
-        // 角标锚定层：铺满锚定盒（角标因此拿得到盒宽作为排版宽度，不被 18vp 图标挤到换行），
-        // 自身不承载交互——点击 / 菜单 / 无障碍名称都挂在外层内容节点上，事件照常冒泡到那里。
-        Stack({ alignContent: Alignment.TopEnd }) {
-          Text(this.formatBadgeCount(this.resolveBadgeCount(isSecondary)))
-            .fontSize(9).fontColor(Color.White).textAlign(TextAlign.Center)
-            .height(16).borderRadius(8).backgroundColor(Color.Red)
-            .padding({ left: 5, right: 5 })
-            .maxLines(1)
-            .maxFontSize(9).minFontSize(6)
-            .heightAdaptivePolicy(TextHeightAdaptivePolicy.MAX_LINES_FIRST)
-            .offset({ x: -1, y: -9 })
-        }
-        .width('100%').height('100%')
-      }
-    }
-    .width(TITLE_POD_SIZE).height(18)
+    TitleIcon({
+      icon: this.resolveIcon(isBack, isSecondary),
+      tint: this.resolveIconColor(isBack, isSecondary),
+      count: isBack ? 0 : this.resolveBadgeCount(isSecondary)
+    })
   }
 
   /**
@@ -337,16 +321,6 @@ export struct PanelNavBar {
   }
 
   /**
-   * 将角标数格式化为显示文本（超过 99 显示 99+）。
-   *
-   * @param count - 角标数
-   * @returns 角标文本
-   */
-  private formatBadgeCount(count: number): string {
-    return count > 99 ? '99+' : String(count)
-  }
-
-  /**
    * 构建标题栏。
    */
   build() {
@@ -392,9 +366,11 @@ export struct PanelNavBar {
           .fontColor(AppColors.textPrimary)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
 
-        if (this.rightIcon || this.secondaryRightIcon) {
+        if (this.showNotifications || this.rightIcon || this.secondaryRightIcon) {
           Row({ space: TITLE_ACTION_BUTTON_GAP }) {
-            if (this.rightIcon) {
+            if (this.showNotifications) {
+              NotificationButton()
+            } else if (this.rightIcon) {
               this.iconPod(
                 false,
                 false,
@@ -430,5 +406,94 @@ export struct PanelNavBar {
     }
     .width('100%').height(NAV_BAR_H + this.statusBarHeight)
     .clip(false)
+  }
+}
+
+@Component
+struct TitleIcon {
+  @Prop icon: ResourceStr
+  @Prop tint: ResourceColor
+  @Prop count: number = 0
+
+  /**
+   * 将角标数格式化为显示文本（超过 99 显示 99+）。
+   *
+   * @param count - 角标数
+   * @returns 角标文本
+   */
+  private formatBadgeCount(count: number): string {
+    return count > 99 ? '99+' : String(count)
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      Image(this.icon).width(18).height(18).objectFit(ImageFit.Contain)
+        .fillColor(this.tint)
+        .draggable(false)
+      if (this.count > 0) {
+        // 角标锚定层：铺满锚定盒（角标因此拿得到盒宽作为排版宽度，不被 18vp 图标挤到换行），
+        // 自身不承载交互——点击 / 菜单 / 无障碍名称都挂在外层内容节点上，事件照常冒泡到那里。
+        Stack({ alignContent: Alignment.TopEnd }) {
+          Text(this.formatBadgeCount(this.count))
+            .fontSize(9).fontColor(Color.White).textAlign(TextAlign.Center)
+            .height(16).borderRadius(8).backgroundColor(Color.Red)
+            .padding({ left: 5, right: 5 })
+            .maxLines(1)
+            .maxFontSize(9).minFontSize(6)
+            .heightAdaptivePolicy(TextHeightAdaptivePolicy.MAX_LINES_FIRST)
+            .offset({ x: -1, y: -9 })
+        }
+        .width('100%').height('100%')
+      }
+    }
+    .width(TITLE_POD_SIZE).height(18)
+  }
+}
+
+/** 材质和图标只负责绘制。阻断整个 HdsTabs 子树的触摸和读屏焦点。 */
+@Component
+struct TitleActionFace {
+  @Prop icon: ResourceStr
+  @Prop tint: ResourceColor
+  @Prop count: number = 0
+
+  build() {
+    Stack() {
+      HdsMaterialHost({ barWidth: TITLE_POD_SIZE, barHeight: TITLE_POD_SIZE }) {
+        Stack() {
+          TitleIcon({ icon: this.icon, tint: this.tint, count: this.count })
+        }
+        .width('100%').height('100%').alignContent(Alignment.Center)
+      }
+    }
+    .width(TITLE_POD_SIZE).height(TITLE_POD_SIZE)
+    .accessibilityLevel('no-hide-descendants')
+  }
+}
+
+/** 首页与帖子列表共用同一个消息入口和未读数口径。 */
+@Component
+export struct NotificationButton {
+  @StorageProp('unreadNotiCount') unreadNotiCount: number = 0
+  /** 未读私信通知数量（与通知/动态未读数合并展示在标题栏铃铛角标）。 */
+  @StorageProp('unreadMessageCount') unreadMessageCount: number = 0
+  /** 未读关注动态数量（与通知未读数合并展示在标题栏铃铛角标）。 */
+  @StorageProp('unreadActivityCount') unreadActivityCount: number = 0
+  /** 有未读更新的跟踪帖子数（同样并入标题栏铃铛角标）。 */
+  @StorageProp('unreadTrackCount') unreadTrackCount: number = 0
+
+  build() {
+    Button({ type: ButtonType.Circle }) {
+      TitleActionFace({
+        icon: $r('app.media.icon_bell'), tint: UIMaterialManager.adaptiveForeground,
+        count: this.unreadNotiCount + this.unreadMessageCount + this.unreadActivityCount + this.unreadTrackCount
+      })
+    }
+    .width(TITLE_POD_SIZE).height(TITLE_POD_SIZE).padding(0).clip(false)
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Block)
+    .responseRegion(TITLE_ACTION_REGION)
+    .accessibilityText('消息')
+    .onClick((): void => { routerStore.navigateActivity(Screen.notifications()) })
   }
 }
