@@ -814,7 +814,12 @@ export class ReplyManagerClass implements DraftUploadHost {
     } else if (this.ctx.type === ReplyType.COMMENT) {
       result = await this.sendComment(userText, isAnonymous)
     } else {
+      // 请求期间编辑器可能切换到另一个帖子，按提交时的主题记账。
+      const tid = this.ctx.tid
       result = await this.sendReply(userText, isAnonymous)
+      if (result.ok && tid > 0) {
+        appStore.historyStore.recordOwnReply(String(tid))
+      }
     }
     if (result.ok) {
       // 附件参数随本次提交被服务端消费，成功后必须立刻丢弃：本类是进程级单例，

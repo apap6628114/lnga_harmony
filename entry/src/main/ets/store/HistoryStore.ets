@@ -152,6 +152,17 @@ export class HistoryStore extends BaseStore<Object> {
     return baseline === undefined ? READ_BASELINE_UNREAD : baseline
   }
 
+  /** 只抵消本次成功发送的一层，不把同时新增的其他回复标为已读，也不改变浏览顺序。 */
+  recordOwnReply(tid: string): void {
+    const baseline = this.getReadReplies(tid)
+    if (baseline < 0) return
+    const entry = this.historyItems.find((item: BrowseHistoryEntry): boolean => String(item?.tid) === tid)
+    if (!entry) return
+    entry.replies = baseline + 1
+    this.readBaselines.set(tid, entry.replies)
+    this.persistBrowseHistory()
+  }
+
   /**
    * 由内存中的浏览历史重建已读基线索引。
    *
