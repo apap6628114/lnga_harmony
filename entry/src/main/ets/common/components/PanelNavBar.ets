@@ -33,6 +33,20 @@ export interface NavBarMenuItem {
   action: () => void
 }
 
+@CustomDialog
+struct FullThreadTitle {
+  controller?: CustomDialogController
+  subject: string = ''
+
+  build() {
+    Scroll() {
+      Text(this.subject).fontSize(19).fontWeight(FontWeight.Medium).lineHeight(29)
+        .fontColor(AppColors.textPrimary).copyOption(CopyOptions.LocalDevice).draggable(false)
+        .width('100%').padding(24)
+    }.width('100%').constraintSize({ maxHeight: '70%' }).scrollBar(BarState.Off)
+  }
+}
+
 /**
  * 面板通用标题栏。
  *
@@ -67,6 +81,18 @@ export struct PanelNavBar {
   onBack?: () => void
   /** 是否显示返回按钮。 */
   @Prop showBack: boolean = true
+  @Prop expandableTitle: boolean = false
+
+  private showTitle(): void {
+    const dialog = new CustomDialogController({
+      builder: FullThreadTitle({ subject: this.title }),
+      alignment: DialogAlignment.Center, width: '90%', cornerRadius: 24, autoCancel: true,
+      backgroundColor: Color.Transparent, maskColor: UIMaterialManager.scrim,
+      systemMaterial: UIMaterialManager.dialogMaterial
+    })
+    dialog.open()
+  }
+
   /** 主右侧图标点击操作。 */
   onRightClick?: () => void
   /** 主右侧图标。 */
@@ -391,6 +417,7 @@ export struct PanelNavBar {
         Text(this.title).fontSize(17).fontWeight(FontWeight.Bold).layoutWeight(1)
           .fontColor(AppColors.textPrimary)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .onClick(this.expandableTitle ? (): void => this.showTitle() : undefined)
 
         if (this.rightIcon || this.secondaryRightIcon) {
           Row({ space: TITLE_ACTION_BUTTON_GAP }) {

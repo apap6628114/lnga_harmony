@@ -25,6 +25,11 @@ export class ReadingSettings {
     this.ctx.persist()
   }
 
+  setQuoteDialogEnabled(v: boolean): void {
+    this.ctx.state.quoteDialogEnabled = v
+    this.ctx.persist()
+  }
+
   /** 设置预加载页数（0~5，0 表示关闭预加载） */
   setPrefetchPageCount(v: number): void {
     this.ctx.state.prefetchPageCount = Math.max(0, Math.min(5, v))
@@ -41,6 +46,7 @@ export class ReadingSettings {
   load(saved: SettingsState): void {
     if (saved.threadNavMode !== undefined) this.ctx.state.threadNavMode = saved.threadNavMode
     if (saved.threadRenderMode !== undefined) this.ctx.state.threadRenderMode = saved.threadRenderMode
+    this.ctx.state.quoteDialogEnabled = saved.quoteDialogEnabled === true
     if (saved.prefetchPageCount !== undefined) {
       this.ctx.state.prefetchPageCount = saved.prefetchPageCount
     }

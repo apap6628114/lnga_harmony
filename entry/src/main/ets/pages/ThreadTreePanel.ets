@@ -2,6 +2,7 @@ import { CustomContentDialog, LengthMetrics } from '@kit.ArkUI'
 import { common, Context } from '@kit.AbilityKit'
 
 import { appStore } from '../store/AppStore'
+import { QuotedFloorDialog, readQuotedFloor } from '../common/dialogs/QuotedFloorDialog'
 import { AiAgentPreset, PRESET_ENTRY_THREAD } from '../model/AiAgentPreset'
 import { routerStore, Screen } from '../store/RouterStore'
 import { votePost } from '../service/api/FavoriteApi'
@@ -2556,13 +2557,33 @@ export struct ThreadTreePanel {
     sharedOpenImageViewer(urls, index)
   }
 
-  /**
-   * 正文链接：同帖楼层链接在树内定位，其余交给全局链接处理器。
-   *
-   * @param href - 链接
-   */
+  private openQuotedFloor(pid: number, page: number): void {
+    const tid = this.threadTid
+    const known = this.allPosts
+    const controller: CustomDialogController = new CustomDialogController({
+      builder: QuotedFloorDialog({
+        load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, this.isSavedSource()),
+        renderPost: (post: PostInfo): void => { this.postCell(post, post.content) }
+      }),
+      alignment: DialogAlignment.Center,
+      autoCancel: true,
+      width: '90%',
+      cornerRadius: 24,
+      backgroundColor: Color.Transparent,
+      maskColor: UIMaterialManager.scrim,
+      systemMaterial: UIMaterialManager.dialogMaterial
+    })
+    controller.open()
+  }
+
   private handleLinkClick(href: string): void {
     const link: InAppThreadLink | null = parseInAppThreadLink(href)
+    // 仅指定页码的同帖链接走正常导航，避免把空 pid 当成主楼。
+    if (appStore.settings.quoteDialogEnabled && link !== null && link.tid === this.threadTid &&
+      (/^\d+$/.test(link.pid) || (link.pid === '' && link.page === ''))) {
+      this.openQuotedFloor(Number(link.pid), Math.max(1, Number(link.page) || 1))
+      return
+    }
     if (link !== null && link.tid === this.threadTid && link.pid.length > 0) {
       const linkPidNumber: number = parseInt(link.pid, 10)
       if (Number.isFinite(linkPidNumber) && linkPidNumber >= 0) {
@@ -3084,6 +3105,7 @@ export struct ThreadTreePanel {
 
       PanelNavBar({
         title: this.getVisibleThreadSubject(),
+        expandableTitle: true,
         rightIcon: $r('app.media.icon_more'),
         scrollEffectProgress: this.titleScrollEffectProgress,
         hasMenu: true,

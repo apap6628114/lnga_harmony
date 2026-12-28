@@ -654,6 +654,17 @@ export struct SettingsPanel {
 
     SettingGroupDivider()
 
+    SettingToggleRow({
+      iconRes: $r('app.media.settings_thread_tree'), iconColor: SettingsIconColors.threadRender,
+      label: '弹窗查看引用楼层',
+      isOn: appStore.settings.quoteDialogEnabled,
+      onChange: (v: boolean) => {
+        appStore.settingsStore.setQuoteDialogEnabled(v)
+      }
+    })
+
+    SettingGroupDivider()
+
     SettingPickerRow({
       iconRes: $r('app.media.settings_thread_navigation'), iconColor: SettingsIconColors.threadNavigation,
       label: '帖子楼层导航',

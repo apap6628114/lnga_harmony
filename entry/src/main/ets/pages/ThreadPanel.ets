@@ -3,6 +3,7 @@ import { common, Context } from '@kit.AbilityKit'
 import { taskpool } from '@kit.ArkTS'
 
 import { appStore } from '../store/AppStore'
+import { QuotedFloorDialog, readQuotedFloor } from '../common/dialogs/QuotedFloorDialog'
 import {
   AiAgentPreset,
   PRESET_ENTRY_THREAD
@@ -2375,10 +2376,33 @@ export struct ThreadPanel {
       buildReadAloudMetadata(this.threadTid, this.threadSubject, p))
   }
 
+  private openQuotedFloor(pid: number, page: number): void {
+    const tid = this.threadTid
+    const known = this.mgr.posts
+    const controller: CustomDialogController = new CustomDialogController({
+      builder: QuotedFloorDialog({
+        load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, this.isSavedSource()),
+        renderPost: (post: PostInfo): void => { this.postItem(post) }
+      }),
+      alignment: DialogAlignment.Center,
+      autoCancel: true,
+      width: '90%',
+      cornerRadius: 24,
+      backgroundColor: Color.Transparent,
+      maskColor: UIMaterialManager.scrim,
+      systemMaterial: UIMaterialManager.dialogMaterial
+    })
+    controller.open()
+  }
+
   private handleLinkClick(href: string): void {
-    // 同主题引用且目标楼层已在当前加载窗口：页内直接定位，
-    // 避免整页重载与服务端单帖视图（最常见引用场景零网络请求）。
     const link: InAppThreadLink | null = parseInAppThreadLink(href)
+    // 仅指定页码的同帖链接走正常导航，避免把空 pid 当成主楼。
+    if (appStore.settings.quoteDialogEnabled && link !== null && link.tid === this.threadTid &&
+      (/^\d+$/.test(link.pid) || (link.pid === '' && link.page === ''))) {
+      this.openQuotedFloor(Number(link.pid), Math.max(1, Number(link.page) || 1))
+      return
+    }
     if (link !== null && link.tid === this.threadTid && link.pid.length > 0 && this.listMounted &&
       !this.listNavigationPending && !this.prependAnchorPending) {
       const linkPidNumber: number = parseInt(link.pid, 10)
@@ -2584,6 +2608,7 @@ export struct ThreadPanel {
 
       PanelNavBar({
         title: this.getVisibleThreadSubject(),
+        expandableTitle: true,
         rightIcon: $r('app.media.icon_more'),
         scrollEffectProgress: this.titleScrollEffectProgress,
         // 菜单在 PanelNavBar **内部**渲染、锚定这颗 more 按钮（36×36 系统组件）：挂在标题栏整体上时，
