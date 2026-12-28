@@ -384,23 +384,31 @@ export function releaseExportedMovingPhoto(exported: ExportedMovingPhoto): void 
   removeDirRecursively(exported.dirPath)
 }
 
+/** 异步读取相册 URI 或动态照片导出文件，避免在编辑器 UI 线程同步读完整个文件。 */
+export async function readUploadFile(path: string): Promise<ArrayBuffer> {
+  const file: fileIo.File = await fileIo.open(path, fileIo.OpenMode.READ_ONLY)
+  try {
+    const stat: fileIo.Stat = await fileIo.stat(file.fd)
+    const buffer: ArrayBuffer = new ArrayBuffer(stat.size)
+    const bytesRead: number = await fileIo.read(file.fd, buffer)
+    if (bytesRead !== buffer.byteLength) {
+      throw new Error('上传文件读取不完整')
+    }
+    return buffer
+  } finally {
+    await fileIo.close(file)
+  }
+}
+
 /**
  * 读取导出文件到内存。
  *
  * @param filePath 沙箱绝对路径
  * @returns 文件内容；读取失败时返回 0 字节缓冲
  */
-export function readExportedFile(filePath: string): ArrayBuffer {
+export async function readExportedFile(filePath: string): Promise<ArrayBuffer> {
   try {
-    const stat: fileIo.Stat = fileIo.statSync(filePath)
-    const buffer: ArrayBuffer = new ArrayBuffer(stat.size)
-    const file: fileIo.File = fileIo.openSync(filePath, fileIo.OpenMode.READ_ONLY)
-    try {
-      fileIo.readSync(file.fd, buffer)
-    } finally {
-      fileIo.closeSync(file)
-    }
-    return buffer
+    return await readUploadFile(filePath)
   } catch (err) {
     logger.warn('[MovingPhotoExport] read failed: %{public}s', formatError(err))
     return new ArrayBuffer(0)

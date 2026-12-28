@@ -36,13 +36,13 @@ import {
   getCategoryNames,
   isEmotionCategoryNeedDarkBg
 } from '../media/EmotionResources'
-import fileIo from '@ohos.file.fs'
 import { AlertDialog } from '@kit.ArkUI'
 import { resolveKeyboardAppearance } from '../utils/KeyboardAppearanceUtils'
 import {
   pickImage,
   releaseExportedMovingPhoto,
   readExportedFile,
+  readUploadFile,
   ExportedMovingPhoto,
   PickedImage
 } from '../media/MovingPhotoExport'
@@ -386,7 +386,7 @@ export struct NewTopicDialog {
       return
     }
     try {
-      if (picked === null) {
+      if (this.disposed || picked === null) {
         return
       }
       const exported: ExportedMovingPhoto | null = picked.movingPhoto
@@ -399,8 +399,11 @@ export struct NewTopicDialog {
       const movingPhotoFallback: boolean =
         picked.movingPhotoExportFailed || picked.movingPhoto !== null
       if (exported !== null) {
-        const coverData: ArrayBuffer = readExportedFile(exported.coverPath)
-        const videoData: ArrayBuffer = readExportedFile(exported.videoPath)
+        const coverData: ArrayBuffer = await readExportedFile(exported.coverPath)
+        const videoData: ArrayBuffer = await readExportedFile(exported.videoPath)
+        if (this.disposed) {
+          return
+        }
         if (coverData.byteLength > 0 && videoData.byteLength > 0) {
           appStore.showToast('正在上传动态照片...')
           /*
@@ -442,20 +445,15 @@ export struct NewTopicDialog {
    */
   private async uploadStillImage(uri: string, fileName: string, movingPhotoDegraded: boolean): Promise<void> {
     appStore.showToast('正在上传图片...')
-    let buffer: ArrayBuffer = new ArrayBuffer(0)
+    let buffer: ArrayBuffer
     try {
-      const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY)
-      try {
-        const stat = fileIo.statSync(uri)
-        buffer = new ArrayBuffer(stat.size)
-        fileIo.readSync(file.fd, buffer)
-      } finally {
-        /* fd 必须成对关闭：`statSync` / `readSync`（大图分配失败）都会抛，漏在这里就是 fd 泄漏 */
-        fileIo.closeSync(file)
-      }
+      buffer = await readUploadFile(uri)
     } catch (readError) {
       logger.verbose('[NTPIC] read error: %{public}s', String(readError))
       appStore.showToast('读取图片失败')
+      return
+    }
+    if (this.disposed) {
       return
     }
     try {
