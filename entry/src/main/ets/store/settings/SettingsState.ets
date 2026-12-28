@@ -18,6 +18,7 @@ import { AiAgentPreset } from '../../model/AiAgentPreset'
  */
 @Observed
 export class SettingsState {
+  searchHistory: string[] = []
   blacklist: BlacklistEntry[] = []
   filterKeywords: FilterKeyword[] = []
   favorites: FavBoard[] = []

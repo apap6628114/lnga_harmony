@@ -132,6 +132,12 @@ export class SettingsStore extends BaseStore<SettingsState> {
     return settingsDomainKey()
   }
 
+  rememberSearch(keyword: string): void {
+    const recent = this.state.searchHistory.filter((item: string): boolean => item !== keyword)
+    this.state.searchHistory = [keyword, ...recent].slice(0, 20)
+    this.persistSettings()
+  }
+
   persistSettings(): void {
     const key: string = this.settingsKey()
     if (key.length === 0) {
@@ -149,6 +155,7 @@ export class SettingsStore extends BaseStore<SettingsState> {
       key.length === 0 ? null : await this.store.getJSON<SettingsState>(key)
     if (saved) {
       // 主题已设备级化（v2.theme key），不随用户设置持久化，此处不再读取
+      this.state.searchHistory = Array.isArray(saved.searchHistory) ? saved.searchHistory.slice(0, 20) : []
       this.displaySettings.load(saved)
       this.mediaSettings.load(saved)
       this.readingSettings.load(saved)

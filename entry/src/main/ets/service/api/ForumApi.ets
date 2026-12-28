@@ -4,7 +4,7 @@
 
 import { ngaClient, Cookies } from '../NgaClient';
 import { appStore } from '../../store/AppStore';
-import { parseForumCategories, parseForumSearch } from '../../parser/ForumParser';
+import { parseForumCategories, parseForumSearch, parseWebForumSearch } from '../../parser/ForumParser';
 import { parseSubjectList, extractSubjectListError, parseToppedList,
   parseHotSubjectList } from '../../parser/AppSubjectListParser';
 import {
@@ -56,6 +56,34 @@ export async function getForumCategories(token: string): Promise<CategoriesResul
   } catch (e) {
     logger.warn('获取板块分类失败: %{public}s', formatError(e));
     result.error = (e as Error).message ?? '获取板块分类失败';
+  }
+  return result;
+}
+
+/** 搜索页使用网页接口，按服务端顺序展示所有匹配的版块。 */
+export async function searchWebForums(token: string, key: string): Promise<SearchForumResult> {
+  const result = new SearchForumResult();
+  const session = appStore.getSession(token);
+  if (!session) {
+    result.error = '未登录';
+    return result;
+  }
+  try {
+    const raw = await ngaClient.getWebForums(key, { uid: session.uid, cid: session.cid });
+    const error = extractSubjectListError(raw);
+    if (error !== null) {
+      result.error = error;
+      return result;
+    }
+    const forums = parseWebForumSearch(raw);
+    if (forums === null) {
+      result.error = '板块搜索结果格式异常';
+      return result;
+    }
+    result.data = forums;
+    result.ok = true;
+  } catch (e) {
+    result.error = formatError(e) || '板块搜索失败';
   }
   return result;
 }

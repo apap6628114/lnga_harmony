@@ -7,7 +7,8 @@ import {
   parseHotSubjectList,
   convertTitleFontApi,
 } from '../main/ets/parser/AppSubjectListParser'
-import { parseForumCategories, parseForumSearch } from '../main/ets/parser/ForumParser'
+import { encodeGbkQueryValue } from '../main/ets/common/utils/CodecUtils'
+import { parseForumCategories, parseForumSearch, parseWebForumSearch } from '../main/ets/parser/ForumParser'
 import {
   buildSubjectQuery,
   buildSubjectSignParams,
@@ -1333,6 +1334,35 @@ export default function appTopicListUnitTest(): void {
       expect(categories[0].sub[0].content[0].bit).assertEqual(9)
       expect(categories[1].id).assertEqual('other')
       expect(categories[1].sub[0].content[0].fid).assertEqual(-7)
+    })
+
+    it('encodesWebForumQueryAsGbk', 0, () => {
+      expect(encodeGbkQueryValue('中文 A&B+%')).assertEqual('%D6%D0%CE%C4%20A%26B%2B%25')
+    })
+
+    it('keepsWebForumCandidatesInOrder', 0, () => {
+      const first: Record<string, Object> = { 'fid': -7, 'name': '大漩涡', 'id': 999 }
+      const second: Record<string, Object> = { 'fid': '10', 'name': '专题', 'stid': '123' }
+      const data: Record<string, Object> = { '0': first, '1': second, '2': first }
+      const response: Record<string, Object> = { 'data': data }
+      const forums = parseWebForumSearch(response) ?? []
+      expect(forums.length).assertEqual(2)
+      expect(forums[0].fid).assertEqual('-7')
+      expect(forums[0].stid).assertEqual('')
+      expect(forums[1].stid).assertEqual('123')
+      response['data'] = [first]
+      expect(parseWebForumSearch(response)?.length).assertEqual(1)
+    })
+
+    it('distinguishesEmptyWebForumDataFromInvalidResponses', 0, () => {
+      const response: Record<string, Object> = {}
+      expect(parseWebForumSearch(response)).assertNull()
+      const empty: Record<string, Object> = {}
+      response['data'] = empty
+      expect(parseWebForumSearch(response)?.length).assertEqual(0)
+      const invalid: Record<string, Object> = { 'fid': 0, 'name': '无效版块' }
+      response['data'] = [invalid]
+      expect(parseWebForumSearch(response)).assertNull()
     })
 
     it('parsesOfficialForumSearchResult', 0, () => {
