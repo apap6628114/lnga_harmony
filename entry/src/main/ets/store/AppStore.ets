@@ -889,6 +889,7 @@ class AppStoreClass {
     return this.settingsStore.autoCheckinIfNeeded().then((checked: boolean): void => {
       // 签到请求期间可能已退出或切换账号：身份不一致时不再提示
       if (checked && this.auth.uid === requestUid && this.auth.isAuthenticated) {
+        this.notificationStore.refreshNotifications(true)
         this.showToast('自动签到成功')
       }
     }).catch((): void => {})
