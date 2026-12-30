@@ -43,6 +43,7 @@ export class HoldingHandMonitor {
       return
     }
     this.callback = (data: HoldingHandStatus): void => {
+      if (!appStore.settings.smartGrip) return
       owner(data)
       if (appStore.settings.holdingHand !== data) {
         appStore.settingsStore.setHoldingHand(data)

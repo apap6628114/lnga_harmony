@@ -50,6 +50,7 @@ export struct WebViewPanel {
    * 初值取设置里持久化的上次握姿（与帖子列表 / 帖子页 / 图片查看器同一真源），
    * 挂载后由 {@link holdingMonitor} 实时更新。
    */
+  @StorageProp('manualGripSide') private manualGripSide: number = 0
   @State private holdingStatus: HoldingHandStatus = appStore.settings.holdingHand as HoldingHandStatus
   /** 握姿监测：aboutToAppear 注册、aboutToDisappear 注销。 */
   private holdingMonitor: HoldingHandMonitor = new HoldingHandMonitor()
@@ -111,7 +112,7 @@ export struct WebViewPanel {
    * @returns 左手握持时为 true
    */
   private isLeftHandLayout(): boolean {
-    return this.holdingStatus === HoldingHandStatus.LEFT_HAND_HELD
+    return (this.manualGripSide || this.holdingStatus) === HoldingHandStatus.LEFT_HAND_HELD
   }
 
   private injectCookies(): void {

@@ -388,7 +388,17 @@ export struct ThreadPanel {
     }
   }
 
+  @StorageProp('manualGripSide') @Watch('syncGripMode') private manualGripSide: number = 0
+
+  private syncGripMode(): void {
+    this.stopHoldingHandMonitoring()
+    this.startHoldingHandMonitoring()
+  }
+
   private startHoldingHandMonitoring(): void {
+    // 手动选择仅用于当前显示，保留上一次传感器读数供重新开启智感握姿时使用。
+    this.holdingStatus = (this.manualGripSide || appStore.settings.holdingHand) as HoldingHandStatus
+    if (this.manualGripSide) return
     this.holdingMonitor.start((data: HoldingHandStatus): void => {
       this.onHoldingChanged(data)
     })

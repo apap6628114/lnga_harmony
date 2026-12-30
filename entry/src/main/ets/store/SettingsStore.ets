@@ -232,6 +232,7 @@ export class SettingsStore extends BaseStore<SettingsState> {
   setTopicFontSize(size: number): void { this.displaySettings.setTopicFontSize(size) }
   setDomainIndex(index: number): void { this.displaySettings.setDomainIndex(index) }
   setHoldingHand(value: number): void { this.displaySettings.setHoldingHand(value) }
+  setManualLeft(left: boolean): void { this.displaySettings.setManualLeft(left) }
   setSmartGrip(enabled: boolean): void { this.displaySettings.setSmartGrip(enabled) }
   setShowSignature(enabled: boolean): void { this.displaySettings.setShowSignature(enabled) }
 
