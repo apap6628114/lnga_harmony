@@ -1,5 +1,30 @@
 import type { Category, CategorySub, BoardContent, ForumSearchItem } from '../model/Forum';
 
+/** 网页 data 可能是数组或数字键对象。空集合表示无匹配，格式异常则返回 null。 */
+export function parseWebForumSearch(raw: object): ForumSearchItem[] | null {
+  const data = (raw as Record<string, Object>)['data'];
+  if (!data || typeof data !== 'object') return null;
+  const rows = data as Record<string, Object>;
+  const keys = Object.keys(rows);
+  const result: ForumSearchItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < keys.length; i++) {
+    if (!/^\d+$/.test(keys[i])) continue;
+    const row = rows[keys[i]] as Record<string, Object>;
+    if (!row || typeof row['name'] !== 'string') continue;
+    const name = String(row['name']).trim();
+    const fid = Number(row['fid']);
+    if (!name || !Number.isSafeInteger(fid) || fid === 0) continue;
+    const topic = Number(row['stid']);
+    const stid = Number.isSafeInteger(topic) && topic > 0 ? String(topic) : '';
+    const id = String(fid) + ':' + stid;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    result.push({ fid: String(fid), stid: stid, name: name, info: String(row['info'] ?? '') });
+  }
+  return keys.length > 0 && result.length === 0 ? null : result;
+}
+
 /**
  * 解析版块搜索响应为结构化条目。
  *

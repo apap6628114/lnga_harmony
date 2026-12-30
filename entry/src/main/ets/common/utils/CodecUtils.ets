@@ -35,6 +35,17 @@ export function uint8ArrayToBase64(data: Uint8Array): string {
   return base64.encodeToStringSync(data);
 }
 
+/** 网页版块搜索使用 GBK 字节，保留 URL 非保留字符，避免参数分隔符混入关键词。 */
+export function encodeGbkQueryValue(value: string): string {
+  const bytes = util.TextEncoder.create('gbk').encodeInto(value);
+  let encoded: string = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const char = String.fromCharCode(bytes[i]);
+    encoded += /^[A-Za-z0-9._~-]$/.test(char) ? char : '%' + bytes[i].toString(16).toUpperCase().padStart(2, '0');
+  }
+  return encoded;
+}
+
 /**
  * 将 ArrayBuffer 按 GB18030 解码为字符串。
  * @param buffer - GB18030 编码的字节缓冲

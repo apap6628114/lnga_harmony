@@ -14,6 +14,7 @@ import { Logger, DOMAIN_NETWORK, formatError } from '../common/utils/Logger';
 import {
   uint8ArrayToBase64,
   decodeGb18030,
+  encodeGbkQueryValue,
   decodeUtf8,
   buildEncodedBody,
   buildMultipart,
@@ -21,7 +22,7 @@ import {
 } from '../common/utils/CodecUtils';
 import { extractHostname, buildUrl } from '../common/utils/UrlUtils';
 import { parseSessionCookies, normalizeCookieList } from '../common/CookieUtils';
-import { NGA_API_DOMAINS as DOMAINS } from '../common/constants/NgaDomains';
+import { NGA_API_DOMAINS as DOMAINS, NGA_SITE_BASE } from '../common/constants/NgaDomains';
 import { encryptPassword } from '../common/security/NgaRsaCipher';
 import { makeClientChecksum, makeSign, NGA_APP_ID } from '../common/security/NgaSigner';
 
@@ -782,6 +783,7 @@ async function rawRequest(path: string, method: http.RequestMethod,
 // ============== 公共接口 ==============
 
 interface INgaClient {
+  getWebForums: (key: string, cookies: Cookies) => Promise<object>;
   /** App 签名接口（POST form + access_uid/access_token/sign），__lib/__act 放 URL query。 */
   postSigned: (path: string, lib: string, act: string, params: Record<string, string>,
     cookies: Cookies | undefined, signParams: string, output: string,
@@ -802,6 +804,12 @@ interface INgaClient {
 }
 
 const client: INgaClient = {
+  getWebForums(key: string, cookies: Cookies): Promise<object> {
+    // 已按 GBK 编码，跳过通用参数的二次转义和 __inchst=UTF8，响应按 GB18030 解码。
+    const path = '/forum.php?__output=8&key=' + encodeGbkQueryValue(key);
+    return ngaRequest(path, http.RequestMethod.GET, emptyStringRecord(), '', cookies, NGA_SITE_BASE,
+      undefined, true, false);
+  },
   async postSigned(path: string, lib: string, act: string,
     params: Record<string, string>, cookies: Cookies | undefined,
     signParams: string, output: string, includeClientChecksum: boolean = false,

@@ -100,7 +100,7 @@ export function isSavedThreadSource(threadSource: string): boolean {
 /**
  * 该路由来源是否允许恢复阅读进度。
  *
- * 仅「继续阅读」语义的来源：主题列表、浏览历史、未标注的默认入口。链接/搜索/通知等
+ * 仅「继续阅读」语义的来源：主题列表、搜索结果、浏览历史、未标注的默认入口。链接和通知等
  * 明确指向某楼层或某页的来源不恢复——那会覆盖用户当下的真实意图。
  *
  * @param threadSource - 打开帖子的路由来源（ThreadSource 枚举值）
@@ -109,6 +109,7 @@ export function isSavedThreadSource(threadSource: string): boolean {
 export function canResumeReadingProgress(threadSource: string): boolean {
   return threadSource === ThreadSource.DEFAULT ||
     threadSource === ThreadSource.TOPIC_LIST ||
+    threadSource === ThreadSource.SEARCH ||
     threadSource === ThreadSource.BROWSE_HISTORY
 }
 

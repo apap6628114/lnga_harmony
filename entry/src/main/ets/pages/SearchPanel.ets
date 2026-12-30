@@ -2,11 +2,12 @@
  * 搜索面板
  */
 
+import { TOPIC_READ_CONTENT_OPACITY, isTopicRead, resolveTopicReadState } from '../common/utils/TopicReadPolicy'
 import { appStore } from '../store/AppStore'
 import { routerStore, Screen, ThreadSource } from '../store/RouterStore'
 import { floatingLayerStore } from '../store/FloatingLayerStore'
 import { display } from '@kit.ArkUI'
-import { getTopicList, createTopicListParams, searchForum } from '../service/api/ForumApi'
+import { getTopicList, createTopicListParams, searchWebForums } from '../service/api/ForumApi'
 import { searchUser } from '../service/api/UserApi'
 import type { TopicListParams } from '../service/api/ForumApi'
 import type { TopicListResult, SearchForumResult, SearchUserResult } from '../model/NgaApiResults'
@@ -50,6 +51,7 @@ export struct SearchPanel {
   /** 从版块内搜索一键切回全局搜索。 */
   onExitBoardScope?: () => void
 
+  @State history: string[] = []
   @State keyword: string = ''
   @State submitted: string = ''
   @State currentTab: number = 0
@@ -101,8 +103,7 @@ export struct SearchPanel {
   private usersDataSource: ThreadDataSource = new ThreadDataSource()
   /** 页面出现会话作用域，驱动异步回调的存活与代际校验。 */
   private scope: PageScope = new PageScope()
-  /** 输入即搜索的防抖定时器 ID（-1 表示无挂起定时器）。 */
-  private debounceTimer: number = -1
+  @StorageProp('browseHistoryVersion') readStateVersion: number = 0
   /** 顶部固定区（搜索框+分段+提示条）实测高度：onAreaChange 驱动，列表按此避让。 */
   @State fixedHeaderHeight: number = 0
   /** 搜索区渐变模糊与偏色的滚动联动进度（对齐帖子列表标题区）。 */
@@ -111,36 +112,22 @@ export struct SearchPanel {
   @State listViewportHeight: number = 1
 
   aboutToAppear(): void {
+    this.history = appStore.settings.searchHistory.slice()
     this.scope.begin()
   }
 
-  /** 结束页面出现会话，使未完成的异步回调失效；并清理挂起的防抖定时器。 */
   aboutToDisappear(): void {
-    if (this.debounceTimer >= 0) {
-      clearTimeout(this.debounceTimer)
-      this.debounceTimer = -1
-    }
     this.scope.end()
   }
 
-  /**
-   * 输入即搜索：停止输入 300ms 后自动提交。
-   *
-   * 防抖期间用户按回车（handleSubmit）或清空输入（✕）会先取消挂起定时器；
-   * 自动提交仅在新关键词与已提交关键词不同时触发，避免重复请求。
-   */
-  private scheduleAutoSubmit(): void {
-    if (this.debounceTimer >= 0) {
-      clearTimeout(this.debounceTimer)
+  /** 编辑只修改草稿。丢弃上一次请求的迟到响应，避免切换分类时误搜旧词。 */
+  private editKeyword(value: string): void {
+    this.keyword = value
+    if (this.submitted && this.submitted !== value.trim()) {
+      this.scope.begin()
+      this.submitted = ''
+      this.clearResults()
     }
-    this.debounceTimer = setTimeout((): void => {
-      this.debounceTimer = -1
-      const kw = this.keyword.trim()
-      if (kw.length === 0 || kw === this.submitted) {
-        return
-      }
-      this.handleSubmit()
-    }, 300)
   }
 
   /**
@@ -208,14 +195,20 @@ export struct SearchPanel {
       appStore.settingsStore.isBlacklisted(authorId)
   }
 
+  /** 只在用户明确提交时记一次，和请求结果无关。 */
   private handleSubmit(): void {
-    if (this.debounceTimer >= 0) {
-      clearTimeout(this.debounceTimer)
-      this.debounceTimer = -1
-    }
     const kw = this.keyword.trim()
     if (!kw) return
+    appStore.settingsStore.rememberSearch(kw)
+    this.history = appStore.settings.searchHistory.slice()
     this.submitted = kw
+    this.clearResults()
+    this.doSearch(1)
+  }
+
+  private clearResults(): void {
+    this.isLoading = false
+    this.isLoadingMore = false
     this.threads = []
     this.forums = []
     this.users = []
@@ -226,7 +219,6 @@ export struct SearchPanel {
     this.totalPages = 0
     this.searchFailed = false
     this.titleScrollEffectProgress = 0
-    this.doSearch(1)
   }
 
   private async doSearch(page: number): Promise<void> {
@@ -235,7 +227,7 @@ export struct SearchPanel {
     if (page === 1) { this.isLoading = true } else { this.isLoadingMore = true }
     try {
       if (this.currentTab === 1) {
-        const result: SearchForumResult = await searchForum(appStore.auth.token, this.submitted)
+        const result: SearchForumResult = await searchWebForums(appStore.auth.token, this.submitted)
         if (!this.scope.isActive(gen)) {
           return
         }
@@ -324,16 +316,7 @@ export struct SearchPanel {
     if (this.currentTab === index) return
     this.currentTab = index
     this.tabSelected = [index]
-    this.threads = []
-    this.forums = []
-    this.users = []
-    this.threadsDataSource.clear()
-    this.forumsDataSource.clear()
-    this.usersDataSource.clear()
-    this.currentPage = 1
-    this.totalPages = 0
-    this.searchFailed = false
-    this.titleScrollEffectProgress = 0
+    this.clearResults()
     if (this.submitted) { this.doSearch(1) }
   }
 
@@ -343,16 +326,7 @@ export struct SearchPanel {
    */
   private onBoardScopeChange(): void {
     if (this.boardFid === 0 && this.submitted.length > 0) {
-      this.threads = []
-      this.forums = []
-      this.users = []
-      this.threadsDataSource.clear()
-      this.forumsDataSource.clear()
-      this.usersDataSource.clear()
-      this.currentPage = 1
-      this.totalPages = 0
-      this.searchFailed = false
-      this.titleScrollEffectProgress = 0
+      this.clearResults()
       this.doSearch(1)
     }
   }
@@ -387,7 +361,27 @@ export struct SearchPanel {
   build() {
     Stack() {
       Column() {
-        if (this.submitted.length === 0) {
+        if (this.keyword.trim().length === 0 && this.history.length > 0) {
+          Scroll() {
+            Column({ space: 8 }) {
+              Text('搜索历史').fontSize(14).fontColor(AppColors.textSecondary)
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.history, (kw: string) => {
+                  Text(kw).fontSize(14).fontColor(AppColors.textPrimary)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                    .backgroundColor(AppColors.bgSecondary).borderRadius(16)
+                    .margin({ right: 8, bottom: 8 })
+                    .onClick(() => {
+                      this.keyword = kw
+                      this.handleSubmit()
+                    })
+                }, (kw: string) => kw)
+              }
+            }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+          }.layoutWeight(1).width('100%').align(Alignment.TopStart)
+          .padding({ top: this.fixedHeaderHeight })
+        } else if (this.submitted.length === 0) {
           Column() {
             EmptyStateView({ msg: '搜索帖子、板块或用户', icon: $r('app.media.icon_search') })
           }
@@ -434,12 +428,11 @@ export struct SearchPanel {
                   }.layoutWeight(1).alignItems(HorizontalAlign.Start)
                 }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 }).alignItems(VerticalAlign.Center)
                 .onClick(() => {
-                  const fid = Number((forum as ForumSearchItem).fid)
-                  const name = (forum as ForumSearchItem).name
-                  routerStore.navigateForum(fid, name)
+                  const item = forum as ForumSearchItem
+                  routerStore.navigateForum(Number(item.fid), unescapeHtml(item.name), item.stid)
                 })
               }
-            }, (forum: object) => (forum as ForumSearchItem).fid)
+            }, (forum: object) => (forum as ForumSearchItem).fid + ":" + (forum as ForumSearchItem).stid)
           }.width('100%').layoutWeight(1).divider({ strokeWidth: 0.5, color: AppColors.separator })
           .contentStartOffset(this.fixedHeaderHeight)
           .linearGradientBlur(
@@ -631,28 +624,23 @@ export struct SearchPanel {
           Row() {
             Image($r('app.media.icon_search')).width(16).height(16)
               .fillColor(UIMaterialManager.adaptiveSecondaryForeground).margin({ right: 8 })
+              .responseRegion({ x: -12, y: -12, width: 40, height: 40 })
+              .accessibilityText('搜索')
+              .onClick(() => this.handleSubmit())
             TextInput({ text: this.keyword, placeholder: this.boardFid !== 0 ? `在「${this.boardName}」内搜索` : '搜索帖子、板块或用户...' })
               .layoutWeight(1).fontSize(15).backgroundColor(Color.Transparent).type(InputType.Normal)
               .fontColor(UIMaterialManager.inputForeground)
               .placeholderColor(UIMaterialManager.adaptiveSecondaryForeground)
               .caretColor(UIMaterialManager.inputForeground)
               .keyboardAppearance(resolveKeyboardAppearance(this.effectiveColorMode))
-              .onChange((value: string) => {
-                this.keyword = value
-                this.scheduleAutoSubmit()
-              })
+              .enterKeyType(EnterKeyType.Search)
+              .onChange((value: string) => this.editKeyword(value))
               .onSubmit(() => this.handleSubmit())
             if (this.keyword.length > 0) {
               Image($r('app.media.icon_close')).width(16).height(16)
                 .fillColor(UIMaterialManager.adaptiveSecondaryForeground)
                 .margin({ left: 8 })
-                .onClick(() => {
-                  if (this.debounceTimer >= 0) {
-                    clearTimeout(this.debounceTimer)
-                    this.debounceTimer = -1
-                  }
-                  this.keyword = ''; this.submitted = ''; this.threads = []; this.forums = []; this.users = []; this.threadsDataSource.clear(); this.forumsDataSource.clear(); this.usersDataSource.clear(); this.currentPage = 1; this.totalPages = 0; this.searchFailed = false; this.titleScrollEffectProgress = 0
-                })
+                .onClick(() => this.editKeyword(''))
             }
           }.layoutWeight(1).height(44).padding({ left: 14, right: 14 })
           .borderRadius(22).alignItems(VerticalAlign.Center)
@@ -710,6 +698,14 @@ export struct SearchPanel {
     .width('100%').height('100%').backgroundColor(AppColors.bg)
   }
 
+  private resultOpacity(thread: Record<string, Object>): number {
+    // 浏览台账版本变化时，返回搜索页即可更新已读状态。
+    if (this.readStateVersion < 0) return 1
+    const baseline = appStore.historyStore.getReadReplies(String(thread['tid'] ?? ''))
+    const state = resolveTopicReadState(baseline, Number(thread['replies'] ?? 0))
+    return isTopicRead(state) ? TOPIC_READ_CONTENT_OPACITY : 1
+  }
+
   @Builder
   SearchTopicCard(thread: Record<string, Object>) {
     Column() {
@@ -730,7 +726,7 @@ export struct SearchPanel {
             .fontStyle(this.isSubjectItalic(String(thread['titleFont'] ?? '')) ? FontStyle.Italic : FontStyle.Normal)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         }
-      }.width('100%').alignItems(VerticalAlign.Top)
+      }.width('100%').alignItems(VerticalAlign.Top).opacity(this.resultOpacity(thread))
 
       if (thread['previewSnippet']) {
         if (this.isPreviewAuthorBlacklisted(thread)) {
@@ -738,7 +734,7 @@ export struct SearchPanel {
             .fontSize(ReadingTypography.fontSize(ReadingFontRole.TOPIC_SUMMARY, this.topicFontSize))
             .fontColor(AppColors.textTertiary)
             .margin({ top: 6 })
-            .width('100%')
+            .width('100%').opacity(this.resultOpacity(thread))
         } else {
           Text(unescapeHtml(String(thread['previewSnippet'] ?? '')))
             .fontSize(ReadingTypography.fontSize(ReadingFontRole.TOPIC_SUMMARY, this.topicFontSize))
@@ -749,6 +745,7 @@ export struct SearchPanel {
               ReadingTypography.fontSize(ReadingFontRole.TOPIC_SUMMARY, this.topicFontSize)
             ))
             .textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 6 }).width('100%')
+            .opacity(this.resultOpacity(thread))
         }
       }
 
