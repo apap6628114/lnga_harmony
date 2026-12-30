@@ -7,7 +7,7 @@ import {
   parseHotSubjectList,
   convertTitleFontApi,
 } from '../main/ets/parser/AppSubjectListParser'
-import { encodeGbkQueryValue } from '../main/ets/common/utils/CodecUtils'
+import { percentEncodeBytes } from '../main/ets/common/utils/CodecUtils'
 import { parseForumCategories, parseForumSearch, parseWebForumSearch } from '../main/ets/parser/ForumParser'
 import {
   buildSubjectQuery,
@@ -1337,7 +1337,8 @@ export default function appTopicListUnitTest(): void {
     })
 
     it('encodesWebForumQueryAsGbk', 0, () => {
-      expect(encodeGbkQueryValue('中文 A&B+%')).assertEqual('%D6%D0%CE%C4%20A%26B%2B%25')
+      const gbkBytes: Uint8Array = new Uint8Array([0xD6, 0xD0, 0xCE, 0xC4, 0x20, 0x41, 0x26, 0x42, 0x2B, 0x25])
+      expect(percentEncodeBytes(gbkBytes)).assertEqual('%D6%D0%CE%C4%20A%26B%2B%25')
     })
 
     it('keepsWebForumCandidatesInOrder', 0, () => {
