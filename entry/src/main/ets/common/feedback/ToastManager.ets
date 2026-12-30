@@ -76,7 +76,10 @@ export class ToastManager {
           duration: duration,
           bottom: TOAST_BOTTOM_MARGIN,
           backgroundColor: AppColors.toastBg,
-          textColor: AppColors.white
+          textColor: AppColors.white,
+          // 系统 Toast 默认带 COMPONENT_ULTRA_THICK 模糊背景，亮色主题下会把固定深色底冲成白色；
+          // 必须显式关闭，backgroundColor 才会按原值生效（见 ShowToastOptions 声明）。
+          backgroundBlurStyle: BlurStyle.NONE
         }).then((id: number): void => {
           // 连续提示或窗口切换时，只回收本次异步打开的旧提示。
           if (token === this.showToken) {
