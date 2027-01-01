@@ -20,9 +20,10 @@ export class FloatingLayerStoreClass {
   stack: string[] = []
 
   /**
-   * 当前引用楼层弹窗层数（由 `QuoteDialogStack` 维护，全局单例）。
+   * 当前引用楼层弹窗活动层数（`QuoteDialogStack` 全局活动层注册表的只读镜像）。
    *
-   * > 0 时，页面上的编辑器半模态和资料卡气泡都属于「叠在带遮罩的引用弹窗之上」的
+   * 每次活动层增删都由注册表整表重算写入本字段（`clear()` 归零）；业务代码不要手工
+   * 增减。> 0 时，页面上的编辑器半模态和资料卡气泡都属于「叠在带遮罩的引用弹窗之上」的
    * 上层浮层，遮罩必须改用 `nestedScrim` 让位，避免两层 scrim 叠加。
    */
   quoteDialogDepth: number = 0
@@ -111,6 +112,9 @@ export class FloatingLayerStoreClass {
 
   clear(): void {
     this.stack = []
+    // 引用弹窗活动层随全局浮层一起清空时，遮罩让位深度必须同步归零，
+    // 否则后续页面级浮层会错误沿用 nestedScrim（活动层注册表会在关闭时重算本镜像）。
+    this.quoteDialogDepth = 0
   }
 
   // Reply close handler (for system back interception)

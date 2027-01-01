@@ -890,6 +890,13 @@ Release 清单内的组件（`Slider` / `Toggle` / `Select`）仍走通用属性
   （`AppColors.primary` + `AppColors.white`，§12.5）与**页面内容区的实底场景**（`AppColors.bg` 等）。
   2026-09 复核：`SubBoardFilterPanel`（子版块筛选半模态）是最后一个漏改的浮层，已按本条重做取色
   ——它是"材质 + 应用色"混搭的典型症状来源（低对比文字叠在半透明材质上，亮色下几乎不可辨）。
+- 投票卡（`PostPoll`）在两种承载面上的中性底语义分开：页面实底正文恢复页面基色
+  `AppColors.bg`（不复用评论气泡的 `bgSecondary`）；材质内容层标题栏取 `comp_background_secondary`、
+  正文取更轻的 `comp_background_tertiary`，并加一条 `comp_divider` 分隔线保持层级可辨。
+  禁用态提交按钮背景必须用**背景/中性 token**（如 `comp_background_secondary`、`comp_divider` 描边）
+  配合次要前景，不能把 `font_secondary`（`PostMaterialTokens.textTertiary`）这类前景 token 当背景色。
+  `BBCodeContentView` 的引用左边框与警告块在 `materialSurface` 下同样改走系统强调/警告/中性色，
+  页面实底分支保持原应用色。
 
 ### 12.4 应用级材质开关
 
@@ -1011,6 +1018,13 @@ Release 清单内的组件（`Slider` / `Toggle` / `Select`）仍走通用属性
 
 日后若觉得浮层与背景分不开，改 `scrim` 对应的**资源值**（一处生效于全部接入点），或调菜单 / 气泡
 档位（它们**没有 `maskColor` 可调**）。**一律不要往材质里加色。**
+
+**引用楼层弹窗栈的遮罩是动态读取的**：`QuoteDialogStack.maskColor()` 在每次开层前按全局活动层数
+选择——首层 `scrim`、嵌套层 `nestedScrim`；`floatingLayerStore.quoteDialogDepth` 是该活动层数的
+镜像（由 `QuoteDialogStack` 的全局注册表统一重算，不再由各调用点手工增减）。路由栈变化、
+`MainPage.onPageHide`（`pushUrl` 型 AI 页）与资料卡外部导航前统一调用 `closeAllActiveQuoteDialogs()`，
+弹窗 `aboutToDisappear` 幂等移除本层；仅打开资料卡/图片查看器/回复编辑不关闭，保证 `nestedScrim`
+让位只在引用弹窗确实仍活动时生效（完整契约见 `docs/THREAD_DESIGN.md` §5.3）。
 
 至于**为什么同一套材质在暗色下天生更好看**（这是材质物理特性，不是参数没调对）：材质的边缘
 高光、折射、流光**都是亮部细节**，在暗背景上对比度最高；亮色模式下背景内容本身亮度高，模糊
@@ -1178,7 +1192,7 @@ Release 清单内的组件（`Slider` / `Toggle` / `Select`）仍走通用属性
 | `ThreadPanel.BottomBar` 回复按钮 | 40×40 | 同上 |
 | `ThreadPanel.BottomBar` 页码指示器 | `pageBarWidth()` × 40 | **不传 `onTap`**：块内页码格与「到」各自持有 `onClick` / `bindPopup` |
 | `ThreadTreePanel.BottomBar` 加载进度胶囊 | `bannerBarWidth()` × 40（数字宽度 `measureText` 实测 + 图标/停止按钮显式宽度） | **不传 `onTap`**：块内「停止图标（32×40）/ 重试（38×40）」各自持有 `onClick`（整块命中会误触停止） |
-| `PanelNavBar.iconPod` 返回 / 主右侧 / 次右侧按钮 | `TITLE_POD_SIZE`（36×36） | **一律不传 `onTap`**：内容节点持有 `onClick` / `bindMenu`（与迁移前的自绘底板逐条等价） |
+| `PanelNavBar.iconPod` 返回 / 普通主右侧 / 次右侧按钮 | `TITLE_POD_SIZE`（36×36） | **不传宿主 `onTap`**：内容节点持有 `onClick`（与迁移前的自绘底板逐条等价）；菜单按钮与消息按钮例外，见下方交互归属说明 |
 | `WebViewPanel` 网页前进 / 后退按钮 | `FAB_SIZE`（44×44） | **不传 `onTap`**：内容节点持有 `onClick` / `accessibilityText`；**禁用态的变淡写在宿主外层容器上**（见下文"禁用态"一条） |
 
 三条实现约定：
@@ -1203,7 +1217,7 @@ Release 清单内的组件（`Slider` / `Toggle` / `Select`）仍走通用属性
   `onClick` / `bindMenu`（普通返回按钮选这条：与迁移前逐条等价，无障碍焦点与菜单锚点
   都留在原来的节点语义上，代价是没有 HDS 的点击反馈）。**两种不能混用**——宿主 `onTap` 与
   子元素 `onClick` 同时存在即双触发。
-- 消息与菜单采用外层原生按钮，`HitTestMode.Block` 将触摸留在按钮本身。内部玻璃材质只参与显示。按钮保持 36vp 视图，响应区域扩展到 44vp。菜单直接绑定在按钮上，消息通过单个点击回调导航。
+- 消息与菜单采用外层原生 `Button`，内部 `TitleActionFace` 根节点使用 `HitTestMode.BLOCK_DESCENDANTS`：HDS 材质子树不参与命中与读屏，但不阻断祖先；外层按钮保持 `Default`，因此放进可滚动 `List` 时父列表仍能收到触摸。按钮保持 36vp 视图，响应区域扩展到 44vp。菜单直接绑定在按钮上，消息通过单个点击回调导航。**不要给外层按钮写 `HitTestMode.Block`**：它会连同祖先节点一起阻断命中，导致从按钮区域起手无法带动列表滚动。
 - **自定义组件的尾随闭包后不能跟属性链**：`HdsMaterialHost({...}) { ... }.margin(...)` 会报
   `Declaration or statement expected`（`ThreadPanel` 因此把页码条与回复按钮的 8vp 间距从
   `.margin` 改成 `Row({ space: 8 })`）。内置组件（`Row` / `Column`）不受此限。

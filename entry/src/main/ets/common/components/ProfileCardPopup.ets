@@ -17,6 +17,7 @@ import { getActiveAiValidationMessage } from '../../service/ai/ActiveAiService'
 import { AiAgentPreset, PRESET_ENTRY_USER } from '../../model/AiAgentPreset'
 import { normalizeMuteTimeDisplay } from '../../parser/MuteParser'
 import { UIMaterialManager } from '../managers/UIMaterialManager'
+import { closeAllActiveQuoteDialogs } from '../dialogs/QuotedFloorDialog'
 
 @Component
 export struct ProfileCardPopup {
@@ -111,6 +112,8 @@ export struct ProfileCardPopup {
    */
   private launchAiTask(preset: AiAgentPreset | null, title: string): void {
     const userName: string = this.profile !== null ? this.profile.userName : ''
+    // AI 对话是独立页面：真正离开当前帖前先关闭引用弹窗栈（同时由 MainPage.onPageHide 兜底）。
+    closeAllActiveQuoteDialogs()
     /*
      * 首条消息只负责「定位数据 + 交给任务」，输出结构完全由任务的系统提示词决定。
      * 旧实现在这里写死了「用户画像 / 活跃规律 / 一句话点评」三段，用户改完
@@ -255,11 +258,15 @@ export struct ProfileCardPopup {
   }
 
   private navigateProfile(uid: string): void {
+    // 资料页是活动栈新页面（真正离页）：先关闭引用弹窗栈，避免弹窗与遮罩深度跨页残留。
+    closeAllActiveQuoteDialogs()
     this.onClose()
     routerStore.navigateActivity(Screen.profile(uid))
   }
 
   private navigateAuthorPosts(uid: string, name: string, searchpost: boolean): void {
+    // 主题列表是活动栈新页面（真正离页）：先关闭引用弹窗栈。
+    closeAllActiveQuoteDialogs()
     this.onClose()
     routerStore.navigateActivity(Screen.topicList(
       name + (searchpost ? '的回帖' : '的帖子'), -1, uid, '', searchpost ? '1' : ''
@@ -385,7 +392,8 @@ export struct ProfileCardPopup {
 
           if (appStore.settingsStore.getNote(profile.uid).length > 0) {
             Text('备注: ' + appStore.settingsStore.getNote(profile.uid))
-              .fontSize(11).fontColor(AppColors.warning).margin({ top: 2 })
+              /* 资料卡承载在系统材质气泡上：备注强调色改用系统 warning，不用应用实底暖色。 */
+              .fontSize(11).fontColor($r('sys.color.warning')).margin({ top: 2 })
               /* 本地备注无编辑入口（编辑在底部动作栏），可长按选字复制。 */
               .copyOption(CopyOptions.LocalDevice)
               .draggable(false)

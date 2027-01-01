@@ -5,7 +5,8 @@ import { common, Context } from '@kit.AbilityKit'
 import { taskpool } from '@kit.ArkTS'
 
 import { appStore } from '../store/AppStore'
-import { QuotedFloorDialog, readQuotedFloor, QuoteDialogStack, QuoteDialogPostSync } from '../common/dialogs/QuotedFloorDialog'
+import { QuoteDialogStack, QuotedFloorDialogRequest, openQuotedFloorDialog,
+  isInPageProfileLink } from '../common/dialogs/QuotedFloorDialog'
 import {
   AiAgentPreset,
   PRESET_ENTRY_THREAD
@@ -24,6 +25,7 @@ import {
 } from '../model/ThreadPageLoad'
 import type { PostReplyResult } from '../model/ThreadResult'
 import type { PostInfo } from '../model/PostInfo'
+import type { SavedThread } from '../model/SavedThread'
 import { VoteResult } from '../model/NgaApiResults'
 import { FavoriteMembershipState } from '../model/Favorite'
 import { getCachedBBNodes } from '../parser/bbcode/BBCodeCache'
@@ -85,6 +87,7 @@ import { HoldingHandMonitor, HoldingHandStatus } from '../common/managers/Holdin
 import { UIMaterialManager } from '../common/managers/UIMaterialManager'
 import { TitleScrollEffect } from '../common/utils/TitleScrollEffect'
 import { ThreadTreeGuidePolicy } from '../common/utils/ThreadTreeGuidePolicy'
+import { resolveArchiveStartPage } from '../common/utils/SavedThreadPageUtils'
 import {
   PAGE_PICKER_ELLIPSIS,
   PAGE_PICKER_MAX_DIRECT,
@@ -2700,25 +2703,19 @@ export struct ThreadPanel {
   private openQuotedFloor(pid: number, page: number): void {
     const tid = this.threadTid
     const known = this.mgr.posts
-    const layerId: number = this.quoteDialogStack.allocateId()
-    const postSync: QuoteDialogPostSync = new QuoteDialogPostSync()
-    const controller: CustomDialogController = new CustomDialogController({
-      builder: QuotedFloorDialog({
-        load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, this.isSavedSource()),
-        renderPost: (post: PostInfo): void => { this.postItem(post, true) },
-        postSync: postSync
-      }),
-      alignment: DialogAlignment.Center,
-      autoCancel: true,
-      width: '90%',
-      cornerRadius: 24,
-      backgroundColor: Color.Transparent,
-      maskColor: this.quoteDialogStack.maskColor(),
-      systemMaterial: UIMaterialManager.dialogMaterial,
-      cancel: (): void => { this.quoteDialogStack.remove(layerId) }
-    })
-    this.quoteDialogStack.register(layerId, controller, postSync)
-    controller.open()
+    const saved: boolean = this.isSavedSource()
+    // 离线存档的页码换算是线上页码 → 存档页序，起点取存档自己的 startPage（不是固定 1）。
+    let archiveStartPage: number = 0
+    if (saved) {
+      const archive: SavedThread | null = appStore.savedThreadStore.getByTid(tid)
+      if (archive !== null) {
+        archiveStartPage = resolveArchiveStartPage(archive.startPage)
+      }
+    }
+    openQuotedFloorDialog(this.quoteDialogStack, new QuotedFloorDialogRequest(
+      tid, pid, page, known, saved, archiveStartPage,
+      (post: PostInfo): void => { this.postItem(post, true, true) }
+    ))
   }
 
   private handleLinkClick(href: string, fromQuoteDialog: boolean = false): void {
@@ -2730,7 +2727,10 @@ export struct ThreadPanel {
       return
     }
     // 非嵌套引用的导航/外链会离开当前阅读上下文；先关引用弹窗栈，避免其留在新页面上。
-    if (fromQuoteDialog) {
+    // 资料卡链接（@ 用户名 / 用户中心）只在当前页弹资料卡、不切换活动页，与头像资料卡
+    // 一致地保留引用弹窗栈；其余非嵌套引用链接（同帖定位、跨帖、网页/外链）会切走
+    // 当前阅读上下文，先关闭引用弹窗栈。
+    if (fromQuoteDialog && !isInPageProfileLink(href)) {
       this.quoteDialogStack.closeAll()
     }
     if (link !== null && link.tid === this.threadTid && link.pid.length > 0 && this.listMounted &&
@@ -2770,12 +2770,14 @@ export struct ThreadPanel {
    *
    * @param post - 楼层
    * @param materialSurface - 是否位于系统材质弹窗内容层（由引用弹窗传入）
+   * @param interactionsReadOnly - 是否只读展示互动（引用弹窗内禁用点赞/踩/投票提交）
    */
   @Builder
-  postItem(post: PostInfo, materialSurface: boolean = false) {
+  postItem(post: PostInfo, materialSurface: boolean = false, interactionsReadOnly: boolean = false) {
     PostItem({
       post: post,
       materialSurface: materialSurface,
+      interactionsReadOnly: interactionsReadOnly,
       isVotedUp: this.votedUpPids.has(String(post.pid)),
       isVotedDown: this.votedDownPids.has(String(post.pid)),
       holdingHand: this.holdingStatus,

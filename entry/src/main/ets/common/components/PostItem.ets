@@ -84,6 +84,15 @@ export struct PostItem {
   @Prop showContent: boolean = true
   /** 是否位于系统材质弹窗内容层：前景/中性底改用系统自适应资源。 */
   @Prop materialSurface: boolean = false
+  /**
+   * 是否禁用会写回页面实例的互动（点赞/踩/投票帖提交）。
+   *
+   * 引用弹窗复用同一套 `PostItem` 只读展示楼层，但弹窗内的点赞/踩若直接调用页面
+   * 回调，会与页面实例的本地乐观状态分叉（分数/已投态不一致）。这里**显式**声明只读
+   * 语义，不复用 `materialSurface`（材质是取色语义，不是交互语义）；回复/编辑/分享/
+   * 朗读等不写回楼层投票状态的操作仍保留。
+   */
+  @Prop interactionsReadOnly: boolean = false
 
   aboutToReuse(params: Record<string, Object>): void {
     /* 列表复用同一楼层实例前收掉正文选区，避免旧楼选区跟到新内容上。 */
@@ -197,6 +206,7 @@ export struct PostItem {
           PostVoteBar({
             post: this.post,
             materialSurface: this.materialSurface,
+            interactionsReadOnly: this.interactionsReadOnly,
             isVotedUp: this.isVotedUp,
             isVotedDown: this.isVotedDown,
             holdingHand: this.holdingHand,
@@ -212,7 +222,11 @@ export struct PostItem {
 
         // 投票属于主题而非作者，主楼作者被屏蔽时仍应可投（官方 votec0 独立于正文渲染）
         if (this.post.vote.length > 0) {
-          PostPoll({ post: this.post, materialSurface: this.materialSurface })
+          PostPoll({
+            post: this.post,
+            materialSurface: this.materialSurface,
+            interactionsReadOnly: this.interactionsReadOnly,
+          })
         }
 
         if (this.post.comments.length > 0) {

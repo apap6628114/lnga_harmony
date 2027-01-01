@@ -16,6 +16,8 @@ export struct PostVoteBar {
   @Prop post: PostInfo = new PostInfo()
   /** 是否位于系统材质弹窗内容层。 */
   @Prop materialSurface: boolean = false
+  /** 是否只读展示（引用弹窗内禁用点赞/踩，避免与页面实例的乐观状态分叉）。 */
+  @Prop interactionsReadOnly: boolean = false
   /** 是否已点赞（用于动作栏首次挂载时初始化局部状态） */
   @Prop isVotedUp: boolean = false
   /** 是否已踩（用于动作栏首次挂载时初始化局部状态） */
@@ -85,7 +87,8 @@ export struct PostVoteBar {
    * @param value - 1 表示点赞，-1 表示点踩
    */
   private submitVote(value: number): void {
-    if (this.voteSubmitting) {
+    // 只读承载面（引用弹窗）不发起投票请求；同时作为 .enabled(false) 之外的兜底保护。
+    if (this.interactionsReadOnly || this.voteSubmitting) {
       return
     }
     const requestPid: number = this.post.pid
@@ -250,13 +253,15 @@ export struct PostVoteBar {
                  }
              }
              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-             .borderRadius(6)
-             .margin({ left: 6 })
-             .alignItems(VerticalAlign.Center)
-             .onClick(() => this.submitVote(-1))
+            .borderRadius(6)
+            .margin({ left: 6 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => this.submitVote(-1))
+            .enabled(!this.interactionsReadOnly)
+            .opacity(this.interactionsReadOnly ? 0.55 : 1)
 
-             Row() {
-               Image($r('app.media.icon_thumb_up'))
+            Row() {
+              Image($r('app.media.icon_thumb_up'))
                  .width(16).height(16)
                  .fillColor(this.displayVotedUp ? AppColors.primary : PostMaterialTokens.iconTertiary(this.materialSurface))
                if (this.displayScore > 0 || this.displayVotedUp) {
@@ -267,12 +272,14 @@ export struct PostVoteBar {
                }
              }
              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-             .borderRadius(6)
-             .margin({ left: 6 })
-             .alignItems(VerticalAlign.Center)
-             .onClick(() => this.submitVote(1))
-           }
-           .alignItems(VerticalAlign.Center)
+            .borderRadius(6)
+            .margin({ left: 6 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => this.submitVote(1))
+            .enabled(!this.interactionsReadOnly)
+            .opacity(this.interactionsReadOnly ? 0.55 : 1)
+          }
+          .alignItems(VerticalAlign.Center)
            .transition(TransitionEffect.OPACITY)
 
             Row().layoutWeight(1)
@@ -295,6 +302,8 @@ export struct PostVoteBar {
           .borderRadius(6)
           .alignItems(VerticalAlign.Center)
           .onClick(() => this.submitVote(1))
+          .enabled(!this.interactionsReadOnly)
+          .opacity(this.interactionsReadOnly ? 0.55 : 1)
 
           Row() {
             Image($r('app.media.icon_thumb_down'))
@@ -312,6 +321,8 @@ export struct PostVoteBar {
           .margin({ left: 6 })
           .alignItems(VerticalAlign.Center)
           .onClick(() => this.submitVote(-1))
+          .enabled(!this.interactionsReadOnly)
+          .opacity(this.interactionsReadOnly ? 0.55 : 1)
 
           Row() {
             Image($r('app.media.icon_reply'))

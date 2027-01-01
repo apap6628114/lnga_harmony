@@ -25,6 +25,8 @@ export struct PostPoll {
   @Prop post: PostInfo = new PostInfo()
   /** 是否位于系统材质弹窗内容层。 */
   @Prop materialSurface: boolean = false
+  /** 是否只读展示（引用弹窗内禁用投票选择与提交，避免与页面实例状态分叉）。 */
+  @Prop interactionsReadOnly: boolean = false
   /** 当前选中的选项 ID */
   @State private selectedIds: string[] = []
   /** 是否提交中 */
@@ -94,11 +96,44 @@ export struct PostPoll {
     return appStore.auth.token.length > 0
   }
 
+  /** 本次提交是否可点（已勾选且未在提交中）。 */
+  private submitEnabled(): boolean {
+    return this.selectedIds.length > 0 && !this.submitting
+  }
+
+  /**
+   * 投票卡正文底色。
+   *
+   * 页面实底恢复为页面基色 `AppColors.bg`（不能复用评论气泡的 `bgSecondary`）；
+   * 材质内容层用更轻的一档系统中性底 `comp_background_tertiary`，与标题栏的
+   * `comp_background_secondary` 拉开层级，并由分隔线兜住边界。
+   */
+  private pollBodyBackground(): ResourceColor {
+    return this.materialSurface ? $r('sys.color.comp_background_tertiary') : AppColors.bg
+  }
+
+  /** 提交按钮背景：可用时品牌主操作色，禁用时中性底（不再误用前景 token）。 */
+  private submitButtonBackground(): ResourceColor {
+    return this.submitEnabled() ? AppColors.primary : PostMaterialTokens.surfaceSecondary(this.materialSurface)
+  }
+
+  /** 提交按钮文字：可用时白字，禁用时次要前景；深浅色材质下都有可读对比。 */
+  private submitButtonTextColor(): ResourceColor {
+    return this.submitEnabled() ? AppColors.white : PostMaterialTokens.textSecondary(this.materialSurface)
+  }
+
+  /** 提交按钮描边：禁用时给中性底补一圈分隔线，避免与正文底糊在一起。 */
+  private submitButtonBorderColor(): ResourceColor {
+    return this.submitEnabled() ? Color.Transparent : PostMaterialTokens.divider(this.materialSurface)
+  }
+
   /**
    * 是否可以交互投票：类型为投票、未结束、已登录、未提交。
    */
   private canVote(): boolean {
-    return this.voteData.type === 0 && this.isActive() && this.isLoggedIn() && !this.submitted
+    // 引用弹窗只读承载：即使类型/登录/时效都满足，也不展示选择控件与提交按钮。
+    return !this.interactionsReadOnly && this.voteData.type === 0 && this.isActive() &&
+      this.isLoggedIn() && !this.submitted
   }
 
   /**
@@ -118,7 +153,7 @@ export struct PostPoll {
   }
 
   private onOptionTap(opt: VoteOption): void {
-    if (!this.canVote() || this.submitting) {
+    if (this.interactionsReadOnly || !this.canVote() || this.submitting) {
       return
     }
     if (this.isMultiSelect()) {
@@ -145,7 +180,7 @@ export struct PostPoll {
   }
 
   private onTapSubmit(): void {
-    if (this.submitting || this.selectedIds.length === 0) {
+    if (this.interactionsReadOnly || this.submitting || this.selectedIds.length === 0) {
       return
     }
     this.submitting = true
@@ -362,6 +397,11 @@ export struct PostPoll {
       .backgroundColor(PostMaterialTokens.surfaceTertiary(this.materialSurface))
       .borderRadius({ topLeft: 8, topRight: 8 })
 
+      if (this.materialSurface) {
+        // 材质背板下标题栏与正文都是半透明中性底，补一条分隔线保证层级可辨。
+        Divider().color(PostMaterialTokens.divider(true)).strokeWidth(0.5)
+      }
+
       Column() {
         ForEach(this.voteData.options, (opt: VoteOption, index: number) => {
           if (this.voteData.type === 1) {
@@ -392,10 +432,11 @@ export struct PostPoll {
           Row() {
             Text(this.submitting ? '提交中...' : '提交投票')
               .fontSize(13)
-              .fontColor(AppColors.white)
+              .fontColor(this.submitButtonTextColor())
               .padding({ left: 18, right: 18, top: 6, bottom: 6 })
           }
-          .backgroundColor(this.selectedIds.length > 0 && !this.submitting ? AppColors.primary : PostMaterialTokens.textTertiary(this.materialSurface))
+          .backgroundColor(this.submitButtonBackground())
+          .border({ width: 0.5, color: this.submitButtonBorderColor() })
           .borderRadius(16)
           .margin({ top: 10 })
           .onClick(() => this.onTapSubmit())
@@ -413,6 +454,13 @@ export struct PostPoll {
               .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
           }
           .margin({ top: 8 })
+        } else if (this.interactionsReadOnly && this.voteData.type === 0) {
+          Row() {
+            Text('引用弹窗内投票为只读，请前往原帖操作')
+              .fontSize(11)
+              .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
+          }
+          .margin({ top: 8 })
         } else if (!this.isLoggedIn() && this.voteData.type === 0) {
           Row() {
             Text('登录后可投票')
@@ -424,7 +472,7 @@ export struct PostPoll {
       }
       .width('100%')
       .padding(12)
-      .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
+      .backgroundColor(this.pollBodyBackground())
       .borderRadius({ bottomLeft: 8, bottomRight: 8 })
       .alignItems(HorizontalAlign.Start)
     }

@@ -23,6 +23,7 @@ import { FavoriteSavedPanel } from './FavoriteSavedPanel'
 import { DataManagementPanel } from './DataManagementPanel'
 import { TtsPlayer } from '../common/media/TtsPlayer'
 import { dismissContentSelections } from '../common/components/bbcode/BBCodeSelectionSession'
+import { closeAllActiveQuoteDialogs } from '../common/dialogs/QuotedFloorDialog'
 
 @Component
 export struct ActivityRouter {
@@ -47,6 +48,14 @@ export struct ActivityRouter {
      * 出栈/替换同样经过这里。路由栈变化时统一收掉正文选区，避免被覆盖/返回后残留旧选区。
      */
     dismissContentSelections()
+    /*
+     * 引用楼层弹窗是页面持有的 CustomDialog，不会随 Stack 页面切换自动关闭。
+     * 路由栈变化意味着离开了打开弹窗的阅读上下文（进入资料页/主题列表/网页/AI 页等），
+     * 统一关闭所有活动引用弹窗并重算 `floatingLayerStore.quoteDialogDepth`，避免弹窗
+     * 跨页残留、上层浮层继续误用 nestedScrim。仅打开资料卡/图片查看器/回复编辑
+     * 不会改变活动栈，因此不会误关引用弹窗。
+     */
+    closeAllActiveQuoteDialogs()
     const nextThreadEntryId: number = this.resolveActiveThreadEntryId()
     if (this.activeThreadEntryId >= 0 && nextThreadEntryId !== this.activeThreadEntryId) {
       TtsPlayer.stop()

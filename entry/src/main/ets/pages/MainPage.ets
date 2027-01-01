@@ -52,6 +52,7 @@ import { PidLocateIndicator } from '../common/components/PidLocateIndicator'
 import { Logger, DOMAIN_UI } from '../common/utils/Logger'
 import { enableKeepScreenOn, disableKeepScreenOn } from '../common/managers/ScreenOnManager'
 import { dismissContentSelections } from '../common/components/bbcode/BBCodeSelectionSession'
+import { closeAllActiveQuoteDialogs } from '../common/dialogs/QuotedFloorDialog'
 
 const logger = new Logger(DOMAIN_UI, 'MainPage')
 
@@ -213,6 +214,8 @@ struct MainPage {
   }
 
   aboutToDisappear(): void {
+    // 主页面离开（如替换到登录页）时收掉仍打开的引用弹窗，避免全局活动层与遮罩深度残留。
+    closeAllActiveQuoteDialogs()
     disableKeepScreenOn()
     this.clearReadoutBarTimer()
   }
@@ -339,10 +342,15 @@ struct MainPage {
 
   /**
    * 路由 `pushUrl` 打开外部页面（如 AI 总结）时本页只隐藏、不销毁：
-   * 统一收掉正文选区，避免返回后残留旧选区。
+   * 统一收掉正文选区与引用弹窗栈，避免返回后残留旧选区或悬浮弹窗。
    */
   onPageHide(): void {
     dismissContentSelections()
+    /*
+     * `pushUrl` 型页面（AI 总结 / AI 对话）不改变 `ActivityStack`，只能在这里统一关闭
+     * 引用弹窗栈；否则返回后弹窗仍覆盖在新页面上、quoteDialogDepth 继续污染遮罩让位。
+     */
+    closeAllActiveQuoteDialogs()
   }
 
   build() {

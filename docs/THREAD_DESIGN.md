@@ -209,7 +209,7 @@ listPostIndex === managerPostIndex
 
 定位规则：
 
-1. 正文内的同帖引用默认按原逻辑跳转。开启「弹窗查看引用楼层」后，在居中弹窗中显示引用内容，优先复用已加载楼层。弹窗可以继续打开引用，系统返回和点击外部各关闭一层。引用弹窗由页面持有 controller 栈：首层使用页面遮罩 `scrim`，嵌套层以及叠在其上的回复 / 编辑半模态、AI 任务选择、资料卡让位为 `nestedScrim`；仅跳离当前帖（如进入 AI 对话页）时关闭整个引用弹窗栈。弹窗内编辑成功后同步更新对应楼层的弹窗正文。系统材质弹窗内的楼层卡片使用自适应前景/中性底色，不复用页面实底配色。
+1. 正文内的同帖引用默认按原逻辑跳转。开启「弹窗查看引用楼层」后，在居中弹窗中显示引用内容，优先复用已加载楼层。弹窗可以继续打开引用，系统返回和点击外部各关闭一层。引用弹窗控制器统一登记在全局活动层注册表（页面持有 `QuoteDialogStack` 门面），`floatingLayerStore.quoteDialogDepth` 只是活动层数的镜像：首层使用页面遮罩 `scrim`，嵌套层以及叠在其上的回复 / 编辑半模态、AI 任务选择、资料卡让位为 `nestedScrim`。只有真正离开/切换上下文（活动栈变化、`pushUrl` 页面隐藏、切帖、从资料卡进入资料页/主题列表/AI 页）才由 `closeAllActiveQuoteDialogs()` 统一关闭整个引用弹窗栈；仅打开资料卡、图片查看器或回复/编辑不关闭，弹窗内 `@` 用户 / 资料卡链接与头像同属非离页路径、保留引用栈。弹窗销毁时 `aboutToDisappear` 幂等移除本层作为自愈。弹窗内编辑成功后把更新后的楼层同步给仍打开的弹窗，弹窗内用 `pid + uiRev` 键的 `ForEach` 重建正文子树（`BBCodeContentView` 的分组缓存只在重建时刷新）。弹窗是只读互动承载：点赞/踩/投票帖提交在 `interactionsReadOnly` 下禁用，避免与页面实例的乐观状态分叉；回复/编辑保留。系统材质弹窗内的楼层卡片使用自适应前景/中性底色，不复用页面实底配色。离线存档来源下引用头的线上页码按 `archiveStartPage` 换算为存档页序（主楼仅在存档从线上第 1 页起保存时可命中），越界给出明确的未包含提示。
 2. 从外部路由进入时，先按路由页码请求整页，再在页内按 pid 定位。
 3. 普通整页 `REPLACE` 不携带 pid。当前 NGA 接口在携带 pid 时返回单帖视图，其 `__PAGE`、`__ROWS` 和总页数语义不同，不能用于建立普通连续页窗口。带 pid 的单帖响应若解析出 0 个楼层，语义是目标楼层不存在 / 不可见（`THREAD_FLOOR_MISSING_ERROR`），不是解析失败。
 4. 整页没有目标 pid 时只允许进行一次带 pid 的单帖兜底；`singlePostFallback` 防止循环兜底。
@@ -391,6 +391,10 @@ TITLE_SCROLL_EFFECT_DISTANCE = 20vp
 | 长按识图后选区永不消失：点图直接进查看器、滚动后文本菜单又回来、点正文文字只把菜单临时藏起来 | `Image` 的 AI 分析没有"清除选取"接口，选区随组件存活；系统只在滚动中临时收起菜单 | 会话登记 + 关一次 `enableAnalyzer` 把分析器整体拆掉（§6.5.1） | 组件内自查（覆盖不到别的楼层与列表滚动）、用 `LongPressGesture` 抢长按（会把系统识图一起掐掉） |
 | 编辑成功后楼层正文不刷新 | LazyForEach 键值只含 pid，内容变化不改变键值，`onDataChange` 不触发组件更新 | 内容变化时递增 `uiRev`（键值 `pid + uiRev`）重建该楼层；静默刷新返回旧缓存时经 `protectedContent` 跳过覆盖 | 只改 `content` 后 `updateAt`（键值不变不刷新）；整体 `replaceAll` 重建（破坏窗口与滚动） |
 | 点赞/踩成功后数字与颜色不刷新或整层闪烁 | `PostInfo` 非 `@Observed`，分数内部字段变更不能驱动 LazyForEach；父层投票状态更新还可能用旧 `@Prop post.score` 覆盖动作栏 | `PostVoteBar` 在点击事件内先写入局部 `@State`，失败回滚，成功按本次操作语义确认最终状态；移除点赞状态的旧值 `@Watch` 同步；请求期间屏蔽同楼层重复提交 | 点赞路径递增 `uiRev` 或重建包含图片/正文的 `PostItem` |
+| 引用弹窗在资料卡 → 资料页/AI 页后仍残留，上层浮层继续用 `nestedScrim` | `CustomDialog` 不随 `Stack` 页面切换自动关闭；各页面私有栈与 `quoteDialogDepth` 双源 | 全局活动层注册表 + `closeAllActiveQuoteDialogs()` 在活动栈变化、`onPageHide`、资料卡离页导航前统一关闭；弹窗 `aboutToDisappear` 幂等自愈；深度由注册表重算 | 只在单个 `aboutToDisappear` 关闭；在各调用点手工增减深度 |
+| 引用弹窗内编辑后正文仍是旧内容 | `PostItem` 的 `@Prop` 虽更新，但 `BBCodeContentView.nodes` 是普通字段、`cachedGroups` 只在 `aboutToAppear` 生成，弹窗没有 LazyForEach 键重建 | 弹窗 `Scroll` 内用 `ForEach`（键 `pid + uiRev`，附本地替换版本）重建 `renderPost` 子树 | 只替换 `@State post` 指望正文自动刷新；为刷新正文整页重建 |
+| 离线存档引用弹窗查错页，或主楼提示不存在 | 引用头携带的是线上页码，`getSavedThreadResult` 却按存档页序读取 | 调用方传 `archiveStartPage`（存档 `startPage`），按 `archivePage = onlinePage - startPage + 1` 换算；主楼仅在存档从线上第 1 页起保存时可命中，越界明确提示未包含 | 把线上页码直接当存档页序；把存档页序写回引用头 |
+| 引用弹窗内点赞/投票与页面实例状态分叉 | 弹窗复用完整可交互 `PostItem`，两边各持局部乐观状态 | `interactionsReadOnly` 显式只读：点赞/踩禁用、投票帖不渲染选择/提交并兜底守卫；回复/编辑保留 | 复用 `materialSurface` 兼作交互开关；保留可交互但不与页面同步 |
 
 ## 8. 诊断与日志
 

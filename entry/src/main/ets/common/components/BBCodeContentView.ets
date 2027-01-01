@@ -1512,7 +1512,7 @@ export struct BBCodeContentView {
     .margin({ top: 6, bottom: 4 })
     .border({
       width: { left: 2 },
-      color: { left: QUOTE_BORDER_COLORS[Math.min(ctx.quoteDepth, QUOTE_BORDER_COLORS.length - 1)] },
+      color: { left: this.quoteBorderColor(ctx.quoteDepth) },
       style: { left: BorderStyle.Solid }
     })
     .borderRadius({ topLeft: 4, bottomLeft: 4 })
@@ -1559,6 +1559,36 @@ export struct BBCodeContentView {
     c.inlineStyle = parent.inlineStyle
     c.textAlign = parent.textAlign
     return c
+  }
+
+  /**
+   * 引用类左边框取色。
+   *
+   * 页面实底沿用应用的三档琥珀引用边框；系统材质弹窗内容层改用系统品牌强调色两档
+   * （首层较强、嵌套较弱），不把应用实底暖色带进半透明材质背板。
+   */
+  private quoteBorderColor(quoteDepth: number): ResourceColor {
+    if (this.materialSurface) {
+      return quoteDepth <= 0
+        ? $r('sys.color.comp_emphasize_secondary')
+        : $r('sys.color.comp_emphasize_tertiary')
+    }
+    return QUOTE_BORDER_COLORS[Math.min(quoteDepth, QUOTE_BORDER_COLORS.length - 1)]
+  }
+
+  /** 警告块文字色：材质下改走系统 warning，页面实底沿用应用 warnText。 */
+  private warnTextColor(): ResourceColor {
+    return this.materialSurface ? $r('sys.color.warning') : AppColors.warnText
+  }
+
+  /** 警告块背景色：材质下改用系统中性底，避免不透明应用暖色块盖住材质。 */
+  private warnBackgroundColor(): ResourceColor {
+    return this.materialSurface ? PostMaterialTokens.surfaceSecondary(true) : AppColors.warnBg
+  }
+
+  /** 警告块描边：材质下用系统分隔线。 */
+  private warnBorderColor(): ResourceColor {
+    return this.materialSurface ? PostMaterialTokens.divider(true) : AppColors.warnBorder
   }
 
   /**
@@ -1692,7 +1722,7 @@ export struct BBCodeContentView {
     .margin({ top: 6, bottom: 4 })
     .border({
       width: { left: 2 },
-      color: { left: AppColors.quoteBorders[1] },
+      color: { left: this.quoteBorderColor(1) },
       style: { left: BorderStyle.Solid }
     })
     .borderRadius({ topLeft: 4, bottomLeft: 4 })
@@ -1761,7 +1791,7 @@ export struct BBCodeContentView {
         .alignItems(HorizontalAlign.Start)
         .border({
           width: { left: 2 },
-          color: { left: AppColors.quoteBorders[0] },
+          color: { left: this.quoteBorderColor(0) },
           style: { left: BorderStyle.Solid }
         })
         .borderRadius({ topLeft: 4, bottomLeft: 4 })
@@ -1871,7 +1901,7 @@ export struct BBCodeContentView {
       } else {
         Text(node.text)
           .fontSize(inlineFontSize(ctx, this.contentFontSize))
-          .fontColor(AppColors.warnText)
+          .fontColor(this.warnTextColor())
           .lineHeight(inlineLineHeight(ctx, this.contentFontSize))
           /* 警告块文字同正文：可长按选字。 */
           .copyOption(CopyOptions.LocalDevice)
@@ -1882,8 +1912,8 @@ export struct BBCodeContentView {
     .padding(12)
     .margin({ top: 6, bottom: 4 })
     .borderRadius(8)
-    .backgroundColor(AppColors.warnBg)
-    .border({ width: 1, color: AppColors.warnBorder })
+    .backgroundColor(this.warnBackgroundColor())
+    .border({ width: 1, color: this.warnBorderColor() })
     .alignItems(HorizontalAlign.Start)
   }
 

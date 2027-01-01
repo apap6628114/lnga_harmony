@@ -3,7 +3,8 @@ import { CustomContentDialog, LengthMetrics } from '@kit.ArkUI'
 import { common, Context } from '@kit.AbilityKit'
 
 import { appStore } from '../store/AppStore'
-import { QuotedFloorDialog, readQuotedFloor, QuoteDialogStack, QuoteDialogPostSync } from '../common/dialogs/QuotedFloorDialog'
+import { QuoteDialogStack, QuotedFloorDialogRequest, openQuotedFloorDialog,
+  isInPageProfileLink } from '../common/dialogs/QuotedFloorDialog'
 import { AiAgentPreset, PRESET_ENTRY_THREAD } from '../model/AiAgentPreset'
 import { routerStore, Screen } from '../store/RouterStore'
 import { votePost } from '../service/api/FavoriteApi'
@@ -2615,25 +2616,10 @@ export struct ThreadTreePanel {
   private openQuotedFloor(pid: number, page: number): void {
     const tid = this.threadTid
     const known = this.allPosts
-    const layerId: number = this.quoteDialogStack.allocateId()
-    const postSync: QuoteDialogPostSync = new QuoteDialogPostSync()
-    const controller: CustomDialogController = new CustomDialogController({
-      builder: QuotedFloorDialog({
-        load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, this.isSavedSource()),
-        renderPost: (post: PostInfo): void => { this.postCell(post, post.content, true) },
-        postSync: postSync
-      }),
-      alignment: DialogAlignment.Center,
-      autoCancel: true,
-      width: '90%',
-      cornerRadius: 24,
-      backgroundColor: Color.Transparent,
-      maskColor: this.quoteDialogStack.maskColor(),
-      systemMaterial: UIMaterialManager.dialogMaterial,
-      cancel: (): void => { this.quoteDialogStack.remove(layerId) }
-    })
-    this.quoteDialogStack.register(layerId, controller, postSync)
-    controller.open()
+    openQuotedFloorDialog(this.quoteDialogStack, new QuotedFloorDialogRequest(
+      tid, pid, page, known, this.isSavedSource(), this.archiveStartPage,
+      (post: PostInfo): void => { this.postCell(post, post.content, true, true) }
+    ))
   }
 
   private handleLinkClick(href: string, fromQuoteDialog: boolean = false): void {
@@ -2645,7 +2631,10 @@ export struct ThreadTreePanel {
       return
     }
     // 非嵌套引用的导航/外链会离开当前阅读上下文；先关引用弹窗栈，避免其留在新页面上。
-    if (fromQuoteDialog) {
+    // 资料卡链接（@ 用户名 / 用户中心）只在当前页弹资料卡、不切换活动页，与头像资料卡
+    // 一致地保留引用弹窗栈；其余非嵌套引用链接（同帖定位、跨帖、网页/外链）会切走
+    // 当前阅读上下文，先关闭引用弹窗栈。
+    if (fromQuoteDialog && !isInPageProfileLink(href)) {
       this.quoteDialogStack.closeAll()
     }
     if (link !== null && link.tid === this.threadTid && link.pid.length > 0) {
@@ -3526,14 +3515,17 @@ export struct ThreadTreePanel {
    * @param post - 楼层
    * @param displayContent - 树模式正文（已剥离引用区）
    * @param materialSurface - 是否位于系统材质弹窗内容层（由引用弹窗传入）
+   * @param interactionsReadOnly - 是否只读展示互动（引用弹窗内禁用点赞/踩/投票提交）
    */
   @Builder
-  postCell(post: PostInfo, displayContent: string, materialSurface: boolean = false) {
+  postCell(post: PostInfo, displayContent: string, materialSurface: boolean = false,
+    interactionsReadOnly: boolean = false) {
     PostItem({
       post: post,
       displayContent: displayContent,
       showContent: displayContent.length > 0,
       materialSurface: materialSurface,
+      interactionsReadOnly: interactionsReadOnly,
       isVotedUp: this.votedUpPids.has(String(post.pid)),
       isVotedDown: this.votedDownPids.has(String(post.pid)),
       holdingHand: this.holdingStatus,
