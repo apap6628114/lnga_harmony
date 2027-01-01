@@ -1,3 +1,5 @@
+import { curves } from '@kit.ArkUI'
+import { alignReadingAnchor, ReadingGesture, PullHint } from '../common/components/ReadingGesture'
 import { LengthMetrics, CustomContentDialog } from '@kit.ArkUI'
 import { common, Context } from '@kit.AbilityKit'
 import { taskpool } from '@kit.ArkTS'
@@ -137,6 +139,37 @@ const PAGE_BAR_DOT_OFFSET = 11
 const PAGE_BAR_CONTENT_OFFSET_Y = HDS_BAR_CONTENT_OFFSET_Y
 
 const PAGE_LOAD_AHEAD_ITEMS: number = 3
+// 上拉达到刷新距离的四分之一才切换尾部提示，真正刷新仍需拉满并松手。
+const FOOTER_PULL_INTENT: number = 0.25
+
+/** 每页独立持有列表与滚动控制器。滑到中间只切换交互归属，不替换节点。 */
+class ThreadPane {
+  source: PostInfoDataSource = new PostInfoDataSource()
+  scroller: Scroller = new Scroller()
+  start: number = 0
+  center: number = 0
+  end: number = 0
+  space: number = 0
+  blur: number = 0
+  mounted: boolean = false
+  // 末页刷新可能在同一列表追加下一页，保留原楼层与页码的对应关系。
+  pages: number[] = []
+  id: number
+  page: number
+  result: ThreadResult
+
+  constructor(id: number, page: number, result: ThreadResult) {
+    this.id = id
+    this.page = page
+    this.result = result
+    this.source.replaceAll(result.posts)
+  }
+}
+
+interface FloorPosition {
+  pid: number
+  offset: number
+}
 
 /**
  * 帖子详情面板。
@@ -147,6 +180,36 @@ const PAGE_LOAD_AHEAD_ITEMS: number = 3
  */
 @Component
 export struct ThreadPanel {
+  private drag: ReadingGesture = new ReadingGesture()
+  @State private barHidden: boolean = false
+  @State private pullProgress: number = 0
+  @State private busyEdge: number = 0
+
+  private handleListTouch(event: TouchEvent): void {
+    const down = event.type === TouchType.Down
+    if (down) this.resumeTicket++
+    const eligible = down && !this.settling && !this.isLoading && !this.busyEdge && !this.isSavedSource() && !this.singlePostFallback &&
+      !this.refreshingReplies && !this.listNavigationPending && !this.prependAnchorPending
+    const top = eligible && this.scroller.currentOffset().yOffset <=
+      1 - TitleScrollEffect.getContentStartOffset(this.statusBarHeight) && this.displayPage === this.mgr.totalPages
+    const bottom = eligible && this.scroller.isAtEnd() && this.mgr.loadedPageEnd === this.mgr.totalPages
+    const action = this.drag.touch(event, this.mgr.getGeneration(), top, bottom,
+      (hidden: boolean): void => {
+        if (this.barHidden !== hidden) this.barHidden = hidden
+      })
+    if (this.drag.pull !== 0) {
+      this.pullProgress = this.drag.pull
+    } else if (this.pullProgress !== 0) {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
+        this.pullProgress = 0
+      })
+    }
+    if (action && !this.busyEdge) {
+      this.busyEdge = action
+      this.refreshReplies(this.mgr.totalPages).finally((): void => { this.busyEdge = 0 })
+    }
+  }
+
   @State holdingStatus: HoldingHandStatus = appStore.settings.holdingHand as HoldingHandStatus
   @State holdingDetected: boolean = false
 
@@ -168,6 +231,19 @@ export struct ThreadPanel {
   @State errorMsg: string = ''
   private postsDataSource: PostInfoDataSource = new PostInfoDataSource()
   @State displayPage: number = 1
+  @State refreshingReplies: boolean = false
+  @State private slideX: number = 0
+  @State private resumeSpace: number = 0
+  @State private listWidth: number = 0
+  @State private panes: ThreadPane[] = []
+  @State private activeId: number = 0
+  private paneSequence: number = 0
+  private slideGeneration: number = -1
+  private settling: boolean = false
+  private resumePid: string = ''
+  private opening: number = 0
+  private pageRequests: Map<number, Promise<ThreadResult>> = new Map()
+  private pagePositions: Map<number, FloorPosition> = new Map()
   @State isLoadingMore: boolean = false
   @State isLoadingPrevious: boolean = false
   @State authorOnly: boolean = false
@@ -194,6 +270,8 @@ export struct ThreadPanel {
   @StorageProp('navBarHeight') navBarHeight: number = 0
   /** 标题栏渐变模糊与偏色的滚动联动进度。 */
   @State titleScrollEffectProgress: number = 0
+  /** 标题栏滚动效果状态的延迟同步任务（避免在布局/渲染回调中直接修改 @State）。 */
+  private titleEffectSyncTimer: number = -1
   /** 黑名单变更版本号。 */
   @StorageProp('blacklistVersion') @Watch('onBlacklistVersionChange') blacklistVersion: number = 0
   /**
@@ -261,6 +339,25 @@ export struct ThreadPanel {
   }
 
   /**
+   * 把标题栏状态更新延后到下一轮任务。
+   *
+   * `onDidScroll` / 新窗格 `onAppear` 可能在布局或渲染过程中同步触发；此处直接写
+   * `titleScrollEffectProgress` 会被 ArkUI 判为 “state changed during render”。
+   */
+  private scheduleTitleScrollEffectSync(): void {
+    if (this.titleEffectSyncTimer >= 0) {
+      return
+    }
+    this.titleEffectSyncTimer = setTimeout((): void => {
+      this.titleEffectSyncTimer = -1
+      if (!this.listMounted) {
+        return
+      }
+      this.syncTitleScrollEffect()
+    }, 0)
+  }
+
+  /**
    * 获取正文渐变模糊的空间停靠点。
    *
    * 标题区内保持最大模糊，标题底部以下 32vp 连续衰减到零；最后一个停靠点
@@ -274,31 +371,16 @@ export struct ThreadPanel {
 
   /** onScrollIndex 最近上报的首个可见列表项下标，用于判断是否靠近顶部。 */
   private lastScrollStart: number = 0
+  private lastScrollCenter: number = 0
 
   /** onScrollIndex 最近上报的末个可见列表项下标，用于判断是否靠近底部。 */
   private lastScrollEnd: number = 0
-
-  /**
-   * onScrollIndex 最近上报的中心可见列表项下标。
-   * 阅读进度记录以中心楼层为锚点：还原时对该 pid 居中定位（scrollToPid），
-   * 记录与还原锚点同源对称，避免"记录视口顶部楼、还原时居中"导致锚点逐次上移。
-   */
-  private lastScrollCenter: number = 0
 
   /**
    * 阅读进度记录的延迟保存计时器。
    * 滚动过程中节流记录（滚动停顿后落盘），离开页面时立即补记一次。
    */
   private progressRecordTimer: number = -1
-
-  /** 首次进入/切换帖子后是否仍在等待读取并恢复上次阅读进度。 */
-  private readingResumePending: boolean = false
-
-  /** 当前帖子的阅读进度恢复是否已经处理过（防止页面重新显示时重复恢复）。 */
-  private readingResumeHandled: boolean = false
-
-  /** 待用户确认的阅读进度：Toast「前往查看」点击后执行定位；切帖/销毁时失效。 */
-  private pendingResumeEntry: ReadingProgressEntry | null = null
 
   /** 尚未交给帖子接口定位的路由目标楼层。 */
   private pendingTargetPid: string = ''
@@ -437,30 +519,30 @@ export struct ThreadPanel {
       this.threadTid, initialPage, this.threadPid, this.threadSource
     )
     if (this.threadTid) {
-      this.loadPosts(initialPage, ThreadLoadMode.REPLACE)
+      this.openThread(initialPage)
     }
     this.syncFavoriteState()
     appStore.favoriteStore.ensureFolders()
     this.loadPersistedVotes()
     this.startHoldingHandMonitoring()
-    this.tryRestoreReadingProgress()
   }
 
   aboutToDisappear(): void {
     /* 离页时先收掉所有正文选区（文本选区可能属于任意楼层，且 API 26 默认不随外部触摸清除）；
        此时子组件仍在树上，控制器可安全清选区。 */
     dismissContentSelections()
+    this.clearSwipePages()
     // 先补记最终阅读位置（此时列表与滚动状态仍有效），再清理资源
     this.recordReadingProgress()
     clearTimeout(this.progressRecordTimer)
     this.progressRecordTimer = -1
     // 使在途的进度恢复读取失效：页面销毁后不得继续在已销毁组件上执行恢复定位
-    this.readingResumePending = false
-    // 使已弹出的「前往」恢复提示失效：Toast 回调晚于销毁触发时不得再定位
-    this.pendingResumeEntry = null
+    this.opening++
     this.stopHoldingHandMonitoring()
     clearTimeout(this.loadingDelayTimer)
     this.loadingDelayTimer = -1
+    clearTimeout(this.titleEffectSyncTimer)
+    this.titleEffectSyncTimer = -1
     this.prefetchGenerationByPage.clear()
     this.listNavigationPending = false
     this.listNavigationScheduled = false
@@ -491,10 +573,9 @@ export struct ThreadPanel {
     this.recordReadingProgress()
     clearTimeout(this.progressRecordTimer)
     this.progressRecordTimer = -1
-    this.readingResumeHandled = false
-    this.readingResumePending = false
-    // 切换帖子后旧帖的「前往」恢复提示失效，防止 Toast 回调定位到新帖
-    this.pendingResumeEntry = null
+    clearTimeout(this.titleEffectSyncTimer)
+    this.titleEffectSyncTimer = -1
+    this.opening++
     const initialPage: number = Math.max(this.threadPage, 1)
     this.pendingTargetPid = this.threadPid
     this.singlePostFallback = false
@@ -517,9 +598,8 @@ export struct ThreadPanel {
     this.syncFavoriteState()
     this.votedUpPids = new Set()
     this.votedDownPids = new Set()
-    this.loadPosts(initialPage, ThreadLoadMode.REPLACE)
+    this.openThread(initialPage)
     this.loadPersistedVotes()
-    this.tryRestoreReadingProgress()
   }
 
   // ============== 阅读进度记录与恢复 ==============
@@ -552,7 +632,7 @@ export struct ThreadPanel {
   }
 
   /**
-   * 记录当前阅读位置：锚点取视口中心楼层（与还原的居中定位同源对称），
+   * 记录当前阅读位置：默认记录视口中心，自动恢复时记录顶部可见楼层，
    * 记录其页码与 pid（楼层级，不记录像素偏移）。
    *
    * tid 取锚点楼自身 tid：切换帖子（onThreadChanged）补记旧帖时，this.threadTid 已是新帖值，
@@ -560,10 +640,11 @@ export struct ThreadPanel {
    * 提取失败时楼层 tid 可能为 0，此时回退路由参数 this.threadTid 兜底。
    */
   private recordReadingProgress(): void {
-    if (!this.shouldRecordProgress()) return
+    if (!this.shouldRecordProgress() || this.listNavigationPending) return
     const postCount: number = this.mgr.posts.length
     if (postCount <= 0 || this.mgr.totalPages <= 0) return
-    const anchorIndex: number = Math.max(0, Math.min(this.lastScrollCenter, postCount - 1))
+    const anchor = appStore.settings.autoResumeReading ? this.lastScrollStart : this.lastScrollCenter
+    const anchorIndex: number = Math.max(0, Math.min(anchor, postCount - 1))
     const entry = new ReadingProgressEntry()
     const postTid: number = this.mgr.posts[anchorIndex].tid
     entry.tid = postTid > 0 ? String(postTid) : this.threadTid
@@ -572,94 +653,49 @@ export struct ThreadPanel {
     appStore.saveReadingProgress(appStore.auth.uid, entry)
   }
 
-  /**
-   * 首次进入当前帖子时尝试恢复上次阅读进度。
-   *
-   * 仅在"继续阅读"语义下生效，避免与来源自带的楼层定位概念冲突：
-   * - 路由携带明确定位意图（目标 pid 或页码晚于第 1 页）时不恢复；
-   * - 来源带楼层定位概念（通知 / 链接 / 搜索）时不恢复——这些来源的
-   *   主楼哨兵 pid 会被 Screen.thread 归一为空串，仅靠路由参数无法识别，
-   *   必须按来源白名单排除（如链接 pid 查找失败退化打开首页、通知主楼）。
-   * 页面从 activity 栈重新显示不会重复恢复（readingResumeHandled 去重）。
-   *
-   * 恢复不静默定位：进度读取通过校验后仅弹「前往查看」Toast，由用户点击后
-   * 经 goToResumedPosition 执行定位（与回复成功的「前往查看」同一交互模式）。
-   */
-  private tryRestoreReadingProgress(): void {
-    if (this.readingResumeHandled || this.readingResumePending) return
-    if (this.threadTid.length === 0) return
-    if (!appStore.settings.recordReadingProgress || appStore.auth.uid.length === 0) return
-    if (this.threadPid.length > 0 || this.threadPage > 1) return
-    if (!this.isResumeAllowedSource()) return
-    this.readingResumeHandled = true
-    this.readingResumePending = true
-    this.resumeReadingProgress()
-  }
-
-  /**
-   * 是否允许恢复阅读进度：仅"继续阅读"语义的来源（主题列表、浏览历史、未标注默认入口）。
-   *
-   * @returns 来源是否允许恢复
-   */
-  private isResumeAllowedSource(): boolean {
-    return canResumeReadingProgress(this.threadSource)
-  }
-
-  /**
-   * 异步读取并校验阅读进度；读取期间可能已切换帖子或关闭开关，需逐一校验。
-   */
-  private async resumeReadingProgress(): Promise<void> {
-    const uid: string = appStore.auth.uid
-    const tid: string = this.threadTid
-    const entry: ReadingProgressEntry | null = await appStore.getReadingProgress(uid, tid)
-    if (!this.readingResumePending || tid !== this.threadTid) return
-    // 读取期间账号可能已登出或切换：进度按账号隔离，身份不一致时丢弃，避免跨账号恢复
-    if (appStore.auth.uid !== uid) return
-    if (!appStore.settings.recordReadingProgress) return
-    this.readingResumePending = false
-    if (entry === null || entry.pid < 0 || entry.page < 1) return
-    // 初始内容已提交且用户已经开始滚动阅读：不打断当前阅读
-    if (this.mgr.posts.length > 0 && this.lastScrollStart > 0) return
-    // 不静默定位：保存进度并弹 Toast，由用户点击「前往查看」后执行恢复定位。
-    // 回调可能晚于面板销毁/切帖触发，由 goToResumedPosition 做一致性校验。
-    this.pendingResumeEntry = entry
-    appStore.showToastAction('检测到上次阅读进度', '前往查看', (): void => {
-      this.goToResumedPosition()
-    })
-  }
-
-  /**
-   * 用户点击阅读进度 Toast 的「前往查看」后执行恢复定位。
-   *
-   * Toast 是全局组件（ToastManager），回调可能晚于面板销毁或帖子切换触发，
-   * 因此入口必须重新校验：进度未被清空（未切帖/未销毁）、List 仍挂载、
-   * 帖子/账号/开关仍与记录时一致，校验失败仅提示不定位。
-   */
-  private goToResumedPosition(): void {
-    const entry: ReadingProgressEntry | null = this.pendingResumeEntry
-    this.pendingResumeEntry = null
-    if (entry === null) return
-    if (!this.listMounted) {
-      logger.warn(
-        'progress-resume unmounted tid=%{public}s page=%{public}d pid=%{public}d',
-        this.threadTid, entry.page, entry.pid
-      )
-      appStore.showToast('帖子页面已关闭')
-      return
+  /** 默认并行查询进度并提示，自动恢复时先查进度，只请求目标页。路由明确指定页码或楼层时优先遵循路由。 */
+  private async openThread(page: number): Promise<void> {
+    const tid = this.threadTid
+    const uid = appStore.auth.uid
+    this.barHidden = false
+    this.resumePid = ''
+    if (this.shouldRecordProgress() && !this.threadPid && page === 1 && canResumeReadingProgress(this.threadSource)) {
+      const auto = appStore.settings.autoResumeReading
+      if (auto) {
+        this.mgr.reset()
+      } else {
+        this.loadPosts(page, ThreadLoadMode.REPLACE)
+      }
+      // 首屏替换会更新代际，在启动加载后再记录，避免误丢同一帖的进度提示。
+      const ticket = this.opening
+      let entry: ReadingProgressEntry | null = null
+      try {
+        entry = await appStore.getReadingProgress(uid, tid)
+      } catch (error) {
+        logger.warn('读取阅读进度失败 %{public}s', formatError(error))
+      }
+      if (ticket !== this.opening || tid !== this.threadTid) return
+      if (entry && entry.tid === tid && entry.pid >= 0 && entry.page >= 1 &&
+        appStore.auth.uid === uid && this.shouldRecordProgress()) {
+        if (!auto) {
+          if (this.mgr.posts.length > 0 && this.lastScrollStart > 0) return
+          const saved: ReadingProgressEntry = entry
+          appStore.showToastAction('检测到上次阅读进度', '前往查看', (): void => {
+            if (ticket !== this.opening || tid !== this.threadTid || appStore.auth.uid !== uid ||
+              !this.shouldRecordProgress()) return
+            this.applyReadingResume(saved)
+          })
+          return
+        }
+        page = entry.page
+        this.resumePid = String(entry.pid)
+        this.pendingTargetPid = this.resumePid
+      }
+      if (!auto) return
     }
-    if (this.threadTid !== entry.tid) return
-    if (!appStore.settings.recordReadingProgress || appStore.auth.uid.length === 0) return
-    this.applyReadingResume(entry)
+    this.loadPosts(page, ThreadLoadMode.REPLACE)
   }
 
-  /**
-   * 执行阅读进度恢复：锚点已在当前窗口时页内直接定位（楼层居中），
-   * 否则按记录页码整页加载后经列表导航事务定位。
-   *
-   * 由 goToResumedPosition（用户点击 Toast「前往查看」）调用，不再静默触发。
-   *
-   * @param entry - 阅读进度条目
-   */
   private applyReadingResume(entry: ReadingProgressEntry): void {
     logger.info(
       'progress resume tid=%{public}s page=%{public}d pid=%{public}d gen=%{public}d',
@@ -675,6 +711,7 @@ export struct ThreadPanel {
     if (this.listMounted && this.mgr.posts.length > 0 && this.mgr.findPostIndex(entry.pid) >= 0) {
       const positioned: boolean = this.scrollToPid(String(entry.pid))
       if (positioned) {
+        this.pendingTargetPid = ''
         appStore.showToast('已恢复上次阅读位置')
         return
       }
@@ -772,6 +809,23 @@ export struct ThreadPanel {
       this.mgr.getGeneration(), this.mgr.loadedPageStart, this.mgr.loadedPageEnd,
       this.lastScrollStart, this.lastScrollEnd
     )
+    if (source === PageNavigationSource.PAGER_BUTTON && boundedPage === this.displayPage) {
+      if (!this.listMounted || this.listNavigationPending || this.prependAnchorPending ||
+        this.settling || this.slideX !== 0 || this.isLoading) return
+      this.resumeTicket++
+      dismissContentSelections()
+      // 无缝模式可能已前插其他页，此时只回到所点页的第一楼。
+      const first = this.mgr.pageOfIndex.indexOf(boundedPage)
+      if (first > 0) {
+        this.scroller.scrollToIndex(first, true, ScrollAlign.START)
+      } else {
+        // 按滚动距离换算速度，长页也约 260ms 回顶，边界由列表自身处理。
+        const distance = this.scroller.currentOffset().yOffset +
+          TitleScrollEffect.getContentStartOffset(this.statusBarHeight)
+        this.scroller.scrollEdge(Edge.Top, { velocity: Math.max(600, distance / 0.26) })
+      }
+      return
+    }
     // 用户主动跳页不再携带路由进入时的目标楼层意图
     this.pendingTargetPid = ''
     this.singlePostFallback = false
@@ -889,8 +943,24 @@ export struct ThreadPanel {
       const postIndex: number = this.mgr.findPostIndex(pidNumber)
       if (postIndex >= 0) {
         targetIndex = postIndex
-        positioned = this.scrollToPid(targetPid)
+        if (this.resumePid === targetPid) {
+          this.lastScrollStart = postIndex
+          const ticket = ++this.resumeTicket
+          alignReadingAnchor(this.scroller, postIndex, TitleScrollEffect.getContentStartOffset(this.statusBarHeight),
+            (): boolean => ticket === this.resumeTicket && this.listMounted && generation === this.mgr.getGeneration(),
+            (gap: number): void => { this.resumeSpace = gap })
+          positioned = true
+        } else {
+          positioned = this.scrollToPid(targetPid)
+        }
       }
+    }
+    const restoring = this.resumePid.length > 0 && this.resumePid === targetPid
+    this.resumePid = ''
+    if (!positioned && restoring) {
+      // 已删除的进度锚点回退到记录页页首，继续正常的翻页缓存与预加载。
+      this.scroller.scrollToIndex(0, false, ScrollAlign.START)
+      positioned = true
     }
     if (!positioned && targetPid.length > 0 && !this.singlePostFallback) {
       // 整页未命中目标楼层（页码过期或楼层被删）：发起一次单帖兜底请求，
@@ -933,6 +1003,9 @@ export struct ThreadPanel {
       this.threadTid, this.listNavigationPage, targetPid, targetIndex, String(positioned), generation,
       this.mgr.loadedPageStart, this.mgr.loadedPageEnd
     )
+    if (this.canSwipePage()) {
+      setTimeout((): void => { this.warmSwipePages(this.displayPage, generation) }, 80)
+    }
     this.scheduleReconcile(generation)
   }
 
@@ -1057,6 +1130,7 @@ export struct ThreadPanel {
    * 两个方向拥有独立的请求状态，因此跳页后同时靠近窗口两端时也可安全并行。
    */
   private reconcile(): void {
+    if (this.refreshingReplies) return
     if (appStore.settings.threadNavMode === ThreadNavMode.PAGE) return
     if (this.listNavigationPending || this.prependAnchorPending) {
       if (logger.isVerbose()) {
@@ -1137,6 +1211,241 @@ export struct ThreadPanel {
       this.pagePickerOnSelect(target)
     }
     this.showPagePicker = false
+  }
+
+  private resumeTicket: number = 0
+
+  private applyPageInfo(result: ThreadResult): void {
+    if (result.threadInfo !== null) {
+      const info: ThreadInfo = result.threadInfo
+      this.threadSubject = unescapeHtml(info.subject) || '帖子'
+      this.threadFid = info.fid
+      if (info.authorid > 0 || this.threadAuthorId === '') {
+        this.threadAuthorId = String(info.authorid)
+      }
+      // 楼主稳定标识只在"拿到主楼的那一页"采信并锁定：解析器仅在含主楼的页保证
+      // 该键可靠（匿名帖非首页判不出时给空串）。这样即使首屏落在第 N 页，标记也只是
+      // 暂时缺失，读到含主楼的页后立即补齐，不会锁死一个错误的楼主。
+      const hasMainFloor: boolean = result.posts.some((item: PostInfo): boolean => item.lou === 0)
+      if (!this.hasThreadAuthorKey && hasMainFloor && isAuthorKeyUsable(info.authorKey)) {
+        this.threadAuthorKey = info.authorKey
+        this.hasThreadAuthorKey = true
+      }
+    }
+  }
+
+  private recordPageOpen(result: ThreadResult): void {
+    // 离线存档模式不写入浏览历史：历史条目后续会以在线通道打开，
+    // 对已删除的存档帖子会形成永远加载失败的死链
+    if (appStore.auth.isAuthenticated && !this.isSavedSource()) {
+      appStore.addBrowseHistoryFromThread(appStore.auth.uid, result, this.threadTid)
+    }
+    // 被跟踪的帖子：打开即推进已读基准（离线存档来源不涉及在线跟踪）
+    if (!this.isSavedSource()) {
+      this.syncTrackedOnOpen()
+    }
+  }
+
+  private clearSwipePages(): void {
+    this.panes = []
+    this.pageRequests.clear()
+    this.pagePositions.clear()
+  }
+
+  private paneAt(page: number): ThreadPane | undefined {
+    return this.panes.find((item: ThreadPane): boolean => item.page === page)
+  }
+
+  private canSwipePage(): boolean {
+    return appStore.settings.swipePageEnabled && appStore.settings.threadNavMode === ThreadNavMode.PAGE
+  }
+
+  /** 预加载和手势共用在途请求。换帖、筛选或刷新后不再接收旧响应。 */
+  private async preparePane(page: number, foreground: boolean): Promise<ThreadPane | undefined> {
+    const existing = this.paneAt(page)
+    if (existing) return existing
+    let request = this.pageRequests.get(page)
+    if (!request) {
+      request = this.fetchPostsPage(page, '', foreground ? 15000 : 10000,
+        foreground ? taskpool.Priority.HIGH : taskpool.Priority.LOW, this.mgr.posts)
+      this.pageRequests.set(page, request)
+    }
+    try {
+      const result = await request
+      const ready = this.paneAt(page)
+      if (ready) return ready
+      if (!this.canSwipePage() || this.pageRequests.get(page) !== request || !this.listMounted ||
+        Math.abs(page - this.displayPage) !== 1 || !result.ok || result.pagination.page !== page) return undefined
+      const pane = new ThreadPane(++this.paneSequence, page, result)
+      this.panes = this.panes.concat([pane])
+      return pane
+    } catch (error) {
+      return undefined
+    } finally {
+      if (this.pageRequests.get(page) === request) this.pageRequests.delete(page)
+    }
+  }
+
+  private warmSwipePages(page: number, generation: number): void {
+    if (generation !== this.mgr.getGeneration() || !this.listMounted || this.refreshingReplies ||
+      !this.canSwipePage()) return
+    for (const next of [page + 1, page - 1]) {
+      if (next > 0 && next <= this.mgr.totalPages) this.preparePane(next, false)
+    }
+  }
+
+  /** 仅被回收后重新挂载的邻页需要恢复锚点。驻留页一直保有原生滚动位置。 */
+  private restoreNeighbor(pane: ThreadPane): void {
+    const anchor = this.pagePositions.get(pane.page)
+    if (!anchor) return
+    const index = pane.result.posts.findIndex((post: PostInfo): boolean => post.pid === anchor.pid)
+    if (index < 0) return
+    setTimeout((): void => {
+      if (!pane.mounted) return
+      const offset = new LengthMetrics(NAV_BAR_H + this.statusBarHeight - anchor.offset)
+      pane.scroller.scrollToIndex(index, false, ScrollAlign.START, { extraOffset: offset })
+    }, 0)
+  }
+
+  private async swipePage(direction: number, generation: number): Promise<void> {
+    const page = this.displayPage + direction
+    const next = this.paneAt(page) ?? await this.preparePane(page, true)
+    if (generation !== this.mgr.getGeneration()) return
+    if (!next || !this.listMounted || this.listNavigationPending || this.refreshingReplies) {
+      this.settling = false
+      this.finishSlide(true)
+      if (!next && this.listMounted) appStore.showToast('翻页失败，请重试')
+      return
+    }
+    const current = this.panes.find((item: ThreadPane): boolean => item.id === this.activeId)
+    if (current) {
+      current.start = this.lastScrollStart
+      current.center = this.lastScrollCenter
+      current.end = this.lastScrollEnd
+      current.space = this.resumeSpace
+      current.blur = this.titleScrollEffectProgress
+      current.result.posts = this.mgr.posts
+      current.pages = this.mgr.pageOfIndex
+      const index = Math.min(this.lastScrollStart, this.mgr.posts.length - 1)
+      if (index >= 0) {
+        try {
+          this.pagePositions.set(this.displayPage, {
+            pid: this.mgr.posts[index].pid, offset: this.scroller.getItemRect(index).y
+          })
+        } catch (error) {
+          this.pagePositions.delete(this.displayPage)
+        }
+      }
+    }
+    dismissContentSelections()
+    const total = Math.max(this.mgr.totalPages, next.result.pagination.totalPages)
+    const newGeneration = this.mgr.nextGeneration()
+    this.mgr.replaceWith(next.result.posts, page, total)
+    if (next.pages.length > 0 && next.pages.length === next.result.posts.length) {
+      this.mgr.pageOfIndex = next.pages
+      this.mgr.loadedPageStart = next.pages[0]
+      this.mgr.loadedPageEnd = next.pages[next.pages.length - 1]
+      this.mgr.updatePageCount(total)
+    }
+    this.postsDataSource = next.source
+    this.scroller = next.scroller
+    this.lastScrollStart = next.start
+    this.lastScrollCenter = next.center
+    this.lastScrollEnd = next.end
+    this.resumeSpace = next.space
+    this.titleScrollEffectProgress = next.blur
+    this.lastReplacePage = page
+    this.activeId = next.id
+    this.displayPage = page
+    this.slideX = 0
+    this.settling = false
+    this.panes = this.panes.filter((item: ThreadPane): boolean => Math.abs(item.page - page) <= 1)
+    this.applyPageInfo(next.result)
+    this.recordPageOpen(next.result)
+    this.scheduleProgressRecord()
+    setTimeout((): void => this.warmSwipePages(page, newGeneration), 80)
+  }
+
+  private updateSlide(event: GestureEvent): void {
+    if (this.drag.vertical || this.drag.cancelled || this.settling || !this.listWidth ||
+      this.slideGeneration !== this.mgr.getGeneration() ||
+      this.isLoading || this.refreshingReplies || this.listNavigationPending || this.singlePostFallback ||
+      !this.canSwipePage()) return
+    const dx = event.offsetX
+    if (!this.slideX && Math.abs(dx) < Math.abs(event.offsetY) * 1.4) return
+    const next = this.displayPage - Math.sign(dx)
+    const edge = next < 1 || next > this.mgr.totalPages
+    if (!edge && dx && !this.slideX && !this.paneAt(next)) this.preparePane(next, true)
+    this.slideX = Math.sign(dx) * Math.min(this.listWidth, edge ? Math.abs(dx) * 0.15 : Math.abs(dx))
+  }
+
+  private finishSlide(cancel: boolean): void {
+    if (this.settling) return
+    if (!this.slideX) return
+    const direction = -Math.sign(this.slideX)
+    const page = this.displayPage + direction
+    const generation = this.slideGeneration
+    const commit = this.canSwipePage() && !cancel && !this.drag.cancelled && generation === this.mgr.getGeneration() &&
+      Math.abs(this.slideX) >= Math.max(30, Math.min(58, this.listWidth * 0.12)) &&
+      page >= 1 && page <= this.mgr.totalPages
+    this.settling = true
+    this.getUIContext().animateTo({
+      curve: curves.interpolatingSpring(0, 1, 625, 50),
+      onFinish: (): void => {
+        if (generation !== this.mgr.getGeneration()) return
+        if (commit) {
+          this.swipePage(direction, generation)
+        } else {
+          this.settling = false
+          this.slideX = 0
+        }
+      }
+    }, (): void => { this.slideX = commit ? -direction * this.listWidth : 0 })
+  }
+
+  private async refreshReplies(edgePage?: number): Promise<void> {
+    if (this.settling || this.slideX || this.refreshingReplies || this.isLoading || this.hasError || !this.listMounted ||
+      this.singlePostFallback || this.listNavigationPending || this.prependAnchorPending || this.isSavedSource()) return
+    const generation = this.mgr.getGeneration()
+    // 末页可能只有一条短回复，滑到底时视口中心仍在倒数第二页。
+    const firstPage = edgePage ?? (this.scroller.isAtEnd() ? this.mgr.loadedPageEnd : this.displayPage)
+    const atTail = firstPage === this.mgr.totalPages && firstPage === this.mgr.loadedPageEnd
+    let lastPage = firstPage
+    let addedCount = 0
+    this.panes = this.panes.filter((pane: ThreadPane): boolean => pane.id === this.activeId)
+    this.pageRequests.clear()
+    this.refreshingReplies = true
+    try {
+      for (let page = firstPage; page <= lastPage; page++) {
+        const result = await this.fetchPostsPage(page, '', 15000, taskpool.Priority.HIGH, this.mgr.posts.slice())
+        if (!this.listMounted || generation !== this.mgr.getGeneration()) return
+        if (!result.ok || (result.pagination.page > 0 && result.pagination.page !== page)) {
+          appStore.showToast('刷新失败，请重试')
+          return
+        }
+        if (page === firstPage) {
+          this.mgr.updatePageCount(result.pagination.totalPages)
+          if (!atTail) break
+          lastPage = Math.max(page, result.pagination.totalPages)
+        }
+        const added = page === firstPage
+          ? this.mgr.refreshTail(result.posts, page, result.pagination.totalPages)
+          : this.mgr.appendPosts(result.posts, page, result.pagination.totalPages)
+        if (added.length > 0) {
+          this.resumeSpace = 0
+          this.postsDataSource.appendAll(added)
+          addedCount += added.length
+        }
+      }
+      appStore.showToast(atTail ? (addedCount > 0 ? '新增 ' + addedCount + ' 条回复' : '暂无新回复')
+        : '共 ' + this.mgr.totalPages + ' 页')
+    } catch (error) {
+      if (generation === this.mgr.getGeneration()) appStore.showToast('刷新失败，请重试')
+    } finally {
+      this.refreshingReplies = false
+      this.warmSwipePages(this.displayPage, generation)
+      this.scheduleReconcile(this.mgr.getGeneration())
+    }
   }
 
   /**
@@ -1290,6 +1599,14 @@ export struct ThreadPanel {
    * @param mode - 提交模式
    */
   private async loadPosts(targetPage: number, mode: ThreadLoadMode): Promise<void> {
+    if (mode === ThreadLoadMode.REPLACE) {
+      this.opening++
+      this.resumeSpace = 0
+      this.settling = false
+      this.pullProgress = 0
+      this.slideX = 0
+      this.clearSwipePages()
+    }
     const previousPosts: PostInfo[] = mode === ThreadLoadMode.REPLACE ? this.mgr.posts.slice() : []
     const previousGeneration: number = this.mgr.getGeneration()
     const previousStart: number = this.mgr.loadedPageStart
@@ -1299,6 +1616,7 @@ export struct ThreadPanel {
         this.cancelListNavigation(this.listNavigationGeneration, 'superseded')
       }
       this.cancelPrependAnchor('replace')
+      this.listMounted = false
       this.lastReplacePage = targetPage
       this.mgr.reset()
       this.prefetchGenerationByPage.clear()
@@ -1317,8 +1635,8 @@ export struct ThreadPanel {
       this.isLoadingPrevious = false
       this.hasError = false
       this.lastScrollStart = 0
-      this.lastScrollEnd = 0
       this.lastScrollCenter = 0
+      this.lastScrollEnd = 0
       this.titleScrollEffectProgress = 0
     } else if (mode === ThreadLoadMode.APPEND) {
       this.isLoadingMore = true
@@ -1365,22 +1683,7 @@ export struct ThreadPanel {
           this.getLoadModeName(mode), this.threadTid, targetPage, resolvedPage,
           result.pagination.totalPages, result.posts.length, generation
         )
-        if (result.threadInfo !== null) {
-          const info: ThreadInfo = result.threadInfo
-          this.threadSubject = unescapeHtml(info.subject) || '帖子'
-          this.threadFid = info.fid
-          if (info.authorid > 0 || this.threadAuthorId === '') {
-            this.threadAuthorId = String(info.authorid)
-          }
-          // 楼主稳定标识只在"拿到主楼的那一页"采信并锁定：解析器仅在含主楼的页保证
-          // 该键可靠（匿名帖非首页判不出时给空串）。这样即使首屏落在第 N 页，标记也只是
-          // 暂时缺失，读到含主楼的页后立即补齐，不会锁死一个错误的楼主。
-          const hasMainFloor: boolean = result.posts.some((item: PostInfo): boolean => item.lou === 0)
-          if (!this.hasThreadAuthorKey && hasMainFloor && isAuthorKeyUsable(info.authorKey)) {
-            this.threadAuthorKey = info.authorKey
-            this.hasThreadAuthorKey = true
-          }
-        }
+        this.applyPageInfo(result)
 
         if (mode === ThreadLoadMode.REPLACE) {
           if (this.pendingTargetLastPost && result.posts.length > 0) {
@@ -1394,17 +1697,13 @@ export struct ThreadPanel {
             // 否则分页器消失且 hasNextPage 恒假，用户被困在单帖窗口无法扩展
             this.mgr.totalPages = this.fallbackPrevTotalPages
           }
-          this.postsDataSource.replaceAll(result.posts)
+          const pane = new ThreadPane(++this.paneSequence, resolvedPage, result)
+          this.activeId = pane.id
+          this.panes = [pane]
+          this.postsDataSource = pane.source
+          this.scroller = pane.scroller
           this.displayPage = resolvedPage
-          // 离线存档模式不写入浏览历史：历史条目后续会以在线通道打开，
-          // 对已删除的存档帖子会形成永远加载失败的死链
-          if (appStore.auth.isAuthenticated && !this.isSavedSource()) {
-            appStore.addBrowseHistoryFromThread(appStore.auth.uid, result, this.threadTid)
-          }
-          // 被跟踪的帖子：打开即推进已读基准（离线存档来源不涉及在线跟踪）
-          if (!this.isSavedSource()) {
-            this.syncTrackedOnOpen()
-          }
+          this.recordPageOpen(result)
           this.prepareListNavigation(generation, resolvedPage, this.pendingTargetPid)
           if (page.floorMissing) {
             // 本次是"目标楼层已删除"回退后的整页视图：楼层不可能出现，明确告知用户
@@ -2372,6 +2671,8 @@ export struct ThreadPanel {
   }
 
   private openImageViewer(urls: string[], index: number): void {
+    if (this.canSwipePage() && (this.drag.horizontal || this.drag.vertical || this.slideX !== 0 || this.settling)) return
+    dismissContentSelections()
     sharedOpenImageViewer(urls, index)
   }
 
@@ -2530,113 +2831,173 @@ export struct ThreadPanel {
     })
   }
 
-  build() {
-    Stack() {
-      Column() {
-
-      if (this.isLoading) {
-        this.LoadingState()
-      } else if (this.hasError) {
-        this.ErrorState()
-      } else {
-        List({ scroller: this.scroller }) {
-          LazyForEach(this.postsDataSource, (post: PostInfo) => {
-            ListItem() {
-              this.postItem(post)
-            }
-          }, (post: PostInfo) => String(post.pid) + '_' + String(post.uiRev))
-          this.LoadMoreFooter()
+  @Builder
+  readingPane(pane: ThreadPane) {
+    List({ scroller: pane.scroller }) {
+      LazyForEach(pane.source, (post: PostInfo) => {
+        ListItem() {
+          this.postItem(post)
         }
-        .width('100%').layoutWeight(1)
-        .contentStartOffset(TitleScrollEffect.getContentStartOffset(this.statusBarHeight))
-        .scrollBar(BarState.Off)
-        .divider({ strokeWidth: 0.5, color: AppColors.separator })
-        .edgeEffect(EdgeEffect.Spring)
-        .cachedCount(6)
-        .maintainVisibleContentPosition(true)
-        .linearGradientBlur(
-          TitleScrollEffect.getBlurRadius(this.titleScrollEffectProgress),
-          {
-            fractionStops: this.getTitleBlurStops(),
-            direction: GradientDirection.Bottom
-          }
-        )
-        .onAreaChange((_oldValue: Area, newValue: Area): void => {
-          if (typeof newValue.height === 'number' && newValue.height > 0 &&
-            newValue.height !== this.listViewportHeight) {
-            this.listViewportHeight = newValue.height
-          }
-        })
-        .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource): void => {
-          /* 手动拖拽 / 惯性 / 滚动条滚动时收文本选区；SelectionContainer 拖选区手柄到边缘触发的
-             自动滚动（ScrollSource.OTHER_USER_INPUT）必须保留选区，否则到边界第一帧就会把选区清掉。
-             详见 `common/components/bbcode/BBCodeSelectionSession.ets`。 */
-          dismissTextSelectionForScrollSource(source)
-        })
-        .onDidScroll((): void => {
-          this.syncTitleScrollEffect()
-          /* 正文图片识图选取态不允许跨滚动存活：系统在滚动过程中只是把文本菜单临时收起、
-             松手又放出来，只有主动拆掉分析器才收得干净。选取态可能属于**任意楼层**（滚动
-             起点甚至不在那一层），所以走全局登记表而不是组件内自查；无会话时本调用只是
-             一次空数组判断，逐帧调用没有开销。文本选区按滚动来源在 `onWillScroll` 中处理
-             （手动滚动清、选区自动滚动保留）。详见 `common/media/ImageAnalyzerSession.ets`。 */
-          dismissAnalyzerSessions()
-        })
-        .onAppear((): void => {
-          this.listMounted = true
-          this.syncTitleScrollEffect()
-          logger.info(
-            'list lifecycle appear tid=%{public}s gen=%{public}d window=%{public}d-%{public}d posts=%{public}d ' +
-              'navPending=%{public}s anchorPending=%{public}s',
-            this.threadTid, this.mgr.getGeneration(), this.mgr.loadedPageStart, this.mgr.loadedPageEnd,
-            this.mgr.posts.length, String(this.listNavigationPending), String(this.prependAnchorPending)
-          )
-          this.scheduleListNavigation()
-          this.schedulePrependAnchorRestore()
-        })
-        .onDisAppear((): void => {
-          this.listMounted = false
-          logger.info(
-            'list lifecycle disappear tid=%{public}s gen=%{public}d loading=%{public}s error=%{public}s ' +
-              'navPending=%{public}s anchorPending=%{public}s',
-            this.threadTid, this.mgr.getGeneration(), String(this.isLoading), String(this.hasError),
-            String(this.listNavigationPending), String(this.prependAnchorPending)
-          )
-        })
-        .onScrollIndex((start: number, end: number, center: number): void => {
-          if (this.prependAnchorPending || this.listNavigationPending) {
-            if (logger.isVerbose()) {
-              logger.verbose(
-                'scroll-index ignored tid=%{public}s gen=%{public}d start=%{public}d ' +
-                  'end=%{public}d center=%{public}d navPending=%{public}s anchorPending=%{public}s',
-                this.threadTid, this.mgr.getGeneration(), start, end, center,
-                String(this.listNavigationPending), String(this.prependAnchorPending)
-              )
-            }
-            // 定位/前插事务期间不更新可见索引、不协调边缘加载、不记录阅读进度，
-            // 与 reconcile 的暂停语义保持一致（THREAD_DESIGN §5.2）
-            return
-          }
-          this.lastScrollStart = start
-          this.lastScrollEnd = end
-          this.lastScrollCenter = center
-          this.displayPage = this.mgr.getDisplayPage(center)
-          if (logger.isVerbose()) {
-            logger.verbose(
-              'scroll-index tid=%{public}s gen=%{public}d start=%{public}d end=%{public}d center=%{public}d ' +
-                'display=%{public}d window=%{public}d-%{public}d posts=%{public}d',
-              this.threadTid, this.mgr.getGeneration(), start, end, center, this.displayPage,
-              this.mgr.loadedPageStart, this.mgr.loadedPageEnd, this.mgr.posts.length
-            )
-          }
-          this.reconcile()
-          this.scheduleProgressRecord()
-        })
-        .transition(TransitionEffect.OPACITY.animation({ duration: 200 }))
-      }
+      }, (post: PostInfo) => String(post.pid) + '_' + String(post.uiRev))
+      this.LoadMoreFooter(pane)
     }
     .width('100%').height('100%')
+    .translate({ x: this.slideX + (pane.id === this.activeId ? 0 : pane.page - this.displayPage) * this.listWidth })
+    .hitTestBehavior(pane.id === this.activeId ? HitTestMode.Default : HitTestMode.None)
+    .accessibilityLevel(pane.id === this.activeId ? 'auto' : 'no-hide-descendants')
+    .contentStartOffset(TitleScrollEffect.getContentStartOffset(this.statusBarHeight))
+    .scrollBar(BarState.Off)
+    .divider({ strokeWidth: 0.5, color: AppColors.separator })
+    .contentEndOffset(pane.id === this.activeId ? this.resumeSpace : pane.space)
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    .onTouch((event: TouchEvent): void => this.handleListTouch(event))
+    .priorityGesture(
+      PanGesture({ fingers: 1, direction: this.canSwipePage() ? PanDirection.Horizontal : PanDirection.None, distance: 14 })
+        .onActionStart((event: GestureEvent): void => {
+          if (this.settling) return
+          this.slideGeneration = this.mgr.getGeneration()
+          this.updateSlide(event)
+        })
+        .onActionUpdate((event: GestureEvent): void => this.updateSlide(event))
+        .onActionEnd((event: GestureEvent): void => {
+          this.updateSlide(event)
+          this.finishSlide(false)
+        })
+        .onActionCancel((): void => this.finishSlide(true))
+    )
+    .cachedCount(6)
+    .maintainVisibleContentPosition(true)
+    .linearGradientBlur(
+      TitleScrollEffect.getBlurRadius(pane.id === this.activeId ? this.titleScrollEffectProgress : pane.blur),
+      {
+        fractionStops: this.getTitleBlurStops(),
+        direction: GradientDirection.Bottom
+      }
+    )
+    .onAreaChange((_oldValue: Area, newValue: Area): void => {
+      if (typeof newValue.width === 'number') this.listWidth = newValue.width
+      if (typeof newValue.height === 'number' && newValue.height > 0 &&
+        newValue.height !== this.listViewportHeight) {
+        this.listViewportHeight = newValue.height
+      }
+    })
+    .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource): void => {
+      if (pane.id !== this.activeId) return
+      /* 手动拖拽 / 惯性 / 滚动条滚动时收文本选区；SelectionContainer 拖选区手柄到边缘触发的
+         自动滚动（ScrollSource.OTHER_USER_INPUT）必须保留选区，否则到边界第一帧就会把选区清掉。
+         详见 `common/components/bbcode/BBCodeSelectionSession.ets`。 */
+      dismissTextSelectionForScrollSource(source)
+    })
+    .onDidScroll((): void => {
+      if (pane.id !== this.activeId) {
+        pane.blur = TitleScrollEffect.getProgress(pane.scroller.currentOffset().yOffset, this.statusBarHeight)
+        return
+      }
+      this.scheduleTitleScrollEffectSync()
+      /* 正文图片识图选取态不允许跨滚动存活：系统在滚动过程中只是把文本菜单临时收起、
+         松手又放出来，只有主动拆掉分析器才收得干净。选取态可能属于**任意楼层**（滚动
+         起点甚至不在那一层），所以走全局登记表而不是组件内自查；无会话时本调用只是
+         一次空数组判断，逐帧调用没有开销。文本选区按滚动来源在 `onWillScroll` 中处理
+         （手动滚动清、选区自动滚动保留）。详见 `common/media/ImageAnalyzerSession.ets`。 */
+      dismissAnalyzerSessions()
+    })
+    .onAppear((): void => {
+      pane.mounted = true
+      if (pane.id !== this.activeId) {
+        this.restoreNeighbor(pane)
+        return
+      }
+      this.listMounted = true
+      this.scheduleTitleScrollEffectSync()
+      logger.info(
+        'list lifecycle appear tid=%{public}s gen=%{public}d window=%{public}d-%{public}d posts=%{public}d ' +
+          'navPending=%{public}s anchorPending=%{public}s',
+        this.threadTid, this.mgr.getGeneration(), this.mgr.loadedPageStart, this.mgr.loadedPageEnd,
+        this.mgr.posts.length, String(this.listNavigationPending), String(this.prependAnchorPending)
+      )
+      this.scheduleListNavigation()
+      this.schedulePrependAnchorRestore()
+    })
+    .onDisAppear((): void => {
+      pane.mounted = false
+      if (pane.id !== this.activeId) return
+      this.listMounted = false
+      logger.info(
+        'list lifecycle disappear tid=%{public}s gen=%{public}d loading=%{public}s error=%{public}s ' +
+          'navPending=%{public}s anchorPending=%{public}s',
+        this.threadTid, this.mgr.getGeneration(), String(this.isLoading), String(this.hasError),
+        String(this.listNavigationPending), String(this.prependAnchorPending)
+      )
+    })
+    .onScrollIndex((start: number, end: number, center: number): void => {
+      if (pane.id !== this.activeId) {
+        pane.start = start
+        pane.center = center
+        pane.end = end
+        return
+      }
+      if (this.prependAnchorPending || this.listNavigationPending) {
+        if (logger.isVerbose()) {
+          logger.verbose(
+            'scroll-index ignored tid=%{public}s gen=%{public}d start=%{public}d ' +
+              'end=%{public}d center=%{public}d navPending=%{public}s anchorPending=%{public}s',
+            this.threadTid, this.mgr.getGeneration(), start, end, center,
+            String(this.listNavigationPending), String(this.prependAnchorPending)
+          )
+        }
+        // 定位/前插事务期间不更新可见索引、不协调边缘加载、不记录阅读进度，
+        // 与 reconcile 的暂停语义保持一致（THREAD_DESIGN §5.2）
+        return
+      }
+      this.lastScrollStart = start
+      this.lastScrollCenter = center
+      this.lastScrollEnd = end
+      this.displayPage = this.mgr.getDisplayPage(center)
+      if (this.canSwipePage() && pane.page !== this.displayPage &&
+        this.mgr.loadedPageStart !== this.mgr.loadedPageEnd) {
+        // 刷新追加的新页进入视口时，让驻留窗口跟着当前页移动，避免两个列表重叠。
+        pane.page = this.displayPage
+        this.panes = this.panes.filter((item: ThreadPane): boolean =>
+          item.id === this.activeId || Math.abs(item.page - this.displayPage) === 1)
+        this.warmSwipePages(this.displayPage, this.mgr.getGeneration())
+      }
+      if (logger.isVerbose()) {
+        logger.verbose(
+          'scroll-index tid=%{public}s gen=%{public}d start=%{public}d end=%{public}d center=%{public}d ' +
+            'display=%{public}d window=%{public}d-%{public}d posts=%{public}d',
+          this.threadTid, this.mgr.getGeneration(), start, end, center, this.displayPage,
+          this.mgr.loadedPageStart, this.mgr.loadedPageEnd, this.mgr.posts.length
+        )
+      }
+      this.reconcile()
+      this.scheduleProgressRecord()
+    })
+  }
 
+  build() {
+    Stack() {
+      if (this.isLoading || this.hasError) {
+        Column() {
+          if (this.isLoading) {
+            this.LoadingState()
+          } else {
+            this.ErrorState()
+          }
+        }.width('100%').height('100%')
+      } else {
+        Stack() {
+          if (this.slideX && !this.paneAt(this.displayPage - Math.sign(this.slideX))) {
+            LoadingProgress().width(30).height(30)
+              .translate({ x: this.slideX - Math.sign(this.slideX) * this.listWidth })
+              .hitTestBehavior(HitTestMode.None)
+          }
+          ForEach(this.panes, (pane: ThreadPane) => {
+            this.readingPane(pane)
+          }, (pane: ThreadPane) => String(pane.id))
+        }.width('100%').height('100%').clip(true)
+      }
+      PullHint({ progress: Math.max(0, this.pullProgress), busy: Math.max(0, this.busyEdge),
+        topInset: TitleScrollEffect.getContentStartOffset(this.statusBarHeight), bottomInset: this.navBarHeight })
       PanelNavBar({
         title: this.getVisibleThreadSubject(),
         expandableTitle: true,
@@ -2654,7 +3015,7 @@ export struct ThreadPanel {
 
     }
     .width('100%').height('100%').backgroundColor(AppColors.bg).alignContent(Alignment.BottomEnd)
-    .id('threadPanelRoot')
+    .clip(true).id('threadPanelRoot')
   }
 
   /**
@@ -2943,21 +3304,33 @@ export struct ThreadPanel {
     return options
   }
 
+  private openPagePicker(): void {
+    this.pagePickerCurrentPage = this.displayPage
+    this.pagePickerTotalPages = this.mgr.totalPages
+    this.pagePickerInput = ''
+    this.pagePickerOnSelect = (page: number): void => {
+      if (page !== this.displayPage) {
+        this.navigateToPage(page, PageNavigationSource.PAGE_PICKER)
+      }
+    }
+    this.showPagePicker = true
+  }
+
   /**
    * 页码指示器的材质块宽度（vp）。
    *
    * HDS 材质宿主的 `barWidth` 必须是**显式值**——它不能像自绘玻璃那样由内容撑开。宽度按页码条的
    * 内容结构分档：每格 24 + 分隔线 1 +「到」`PAGE_BAR_GOTO_W` + 两端各 `PAGE_BAR_PAD` +
    * 元素间隙 4（元素之间的间隙由内容 Row 的 `SpaceBetween` 均分，所以这里要把间隙预算算进总宽）。
-   * 分档只随**总页数**变化（一两页 vs 多页），翻页本身不改变宽度，避免材质块频繁重排。
+   * 多页时首页的省略号占一格，与中间页等宽。末页保留两格。
    */
   private pageBarWidth(): number {
     if (this.mgr.totalPages === 2) {
       // 「1 | 2」：两格 + 一条分隔线（3 个元素 → 2 个间隙）
       return 24 * 2 + 1 + PAGE_BAR_PAD * 2 + 4 * 2
     }
-    if (this.displayPage === 1 || this.displayPage === this.mgr.totalPages) {
-      // 「1• | 2 | 到」：两格 + 两条分隔线 +「到」（5 个元素 → 4 个间隙）
+    if (this.displayPage === this.mgr.totalPages) {
+      // 「前一页 | 末页• | 到」：两格 + 两条分隔线 +「到」（5 个元素 → 4 个间隙）
       return 24 * 2 + 1 * 2 + PAGE_BAR_GOTO_W + PAGE_BAR_PAD * 2 + 4 * 4
     }
     // 「1 | 2• | 3 | 到」：三格 + 三条分隔线 +「到」（7 个元素 → 6 个间隙）
@@ -3019,6 +3392,13 @@ export struct ThreadPanel {
               Text('2').fontSize(14).fontColor(UIMaterialManager.adaptiveSecondaryForeground).fontWeight(FontWeight.Regular)
             }.width(24).height('100%')
               .onClick(() => this.navigateToPage(2, PageNavigationSource.PAGER_BUTTON))
+            Divider().vertical(true).height(16).color(AppColors.dividerStrong)
+            Stack() {
+              Text('…').fontSize(14).fontColor(UIMaterialManager.adaptiveSecondaryForeground)
+                .fontWeight(FontWeight.Regular)
+            }.width(24).height('100%')
+              .accessibilityText('选择页码')
+              .onClick(() => this.openPagePicker())
           } else if (this.displayPage === this.mgr.totalPages) {
             Stack() {
               Text(String(this.mgr.totalPages - 1)).fontSize(14)
@@ -3070,17 +3450,7 @@ export struct ThreadPanel {
             .width(PAGE_BAR_GOTO_W).height('100%')
             // 页码选择气泡的锚点：气泡本体由系统沉浸材质承担（见 pagePickerOptions）
             .bindPopup(this.showPagePicker, this.pagePickerOptions())
-            .onClick(() => {
-              this.pagePickerCurrentPage = this.displayPage
-              this.pagePickerTotalPages = this.mgr.totalPages
-              this.pagePickerInput = ''
-              this.pagePickerOnSelect = (page: number): void => {
-                if (page !== this.displayPage) {
-                  this.navigateToPage(page, PageNavigationSource.PAGE_PICKER)
-                }
-              }
-              this.showPagePicker = true
-            })
+            .onClick(() => this.openPagePicker())
           }
         }
         // 内容**铺满**整块材质（显式宽度 = 材质块宽度）：写 `'100%'` 时宽度会跟随 HDS 页签项的
@@ -3098,6 +3468,21 @@ export struct ThreadPanel {
         .justifyContent(FlexAlign.SpaceBetween)
         // 垂直补偿：HDS 悬浮栏的内容区与材质块不同心，内容天生偏低（见 PAGE_BAR_CONTENT_OFFSET_Y）
         .offset({ y: PAGE_BAR_CONTENT_OFFSET_Y })
+        }
+      }
+
+      if (!this.isSavedSource()) {
+        HdsMaterialHost({
+          barWidth: HDS_BAR_SIZE,
+          barHeight: HDS_BAR_SIZE,
+          onTap: () => { this.refreshReplies() }
+        }) {
+          Stack() {
+            Image($r('app.media.icon_refresh')).width(20).height(20)
+              .fillColor(UIMaterialManager.adaptiveForeground).draggable(false)
+              .opacity(this.refreshingReplies ? 0.45 : 1)
+          }.width('100%').height('100%').alignContent(Alignment.Center)
+          .accessibilityText('刷新回复')
         }
       }
 
@@ -3126,6 +3511,10 @@ export struct ThreadPanel {
     }
     .width('100%').padding({ left: 16, right: 16, bottom: 16 + this.navBarHeight }).alignItems(VerticalAlign.Center)
     .justifyContent(this.holdingStatus === HoldingHandStatus.LEFT_HAND_HELD ? FlexAlign.Start : FlexAlign.End)
+    .translate({ y: this.barHidden ? 100 + this.navBarHeight : 0 })
+    .opacity(this.barHidden ? 0 : 1)
+    .animation({ duration: 240, curve: Curve.EaseInOut })
+    .hitTestBehavior(this.barHidden ? HitTestMode.None : HitTestMode.Default)
   }
 
 
@@ -3158,19 +3547,51 @@ export struct ThreadPanel {
     .transition(TransitionEffect.OPACITY.animation({ duration: 200 }))
   }
 
-  /**
-   * 列表尾部加载/完成状态项（原 build() 内联块，纯结构搬移，行为不变）。
-   */
+  private footerPull(pane: ThreadPane): number {
+    return pane.id === this.activeId ? Math.max(0, -this.pullProgress) : 0
+  }
+
+  /** 同一行随列表回弹，保持尾部高度不变，避免改变滚动边界。 */
   @Builder
-  LoadMoreFooter() {
+  ReplyFooter(pane: ThreadPane) {
+    Row() {
+      if (pane.id === this.activeId && this.busyEdge < 0) {
+        LoadingProgress().width(16).height(16).margin({ right: 8 })
+        Text('正在刷新').fontSize(13).fontColor(AppColors.textPrimary)
+      } else {
+        Row() {
+          Image($r('app.media.icon_refresh')).width(16).height(16).fillColor(AppColors.textPrimary)
+            .rotate({ angle: -180 * Math.min(this.footerPull(pane), 1.35) })
+        }
+        .width(this.footerPull(pane) >= FOOTER_PULL_INTENT ? 24 : 0)
+        .opacity(this.footerPull(pane) >= FOOTER_PULL_INTENT ? 1 : 0)
+        .clip(true)
+        .animation({ duration: 150, curve: Curve.EaseOut })
+        Text(this.footerPull(pane) >= 1 ? '松开刷新' :
+          this.footerPull(pane) >= FOOTER_PULL_INTENT ? '上拉刷新' : '已加载全部回复')
+          .fontSize(13)
+          .fontColor(this.footerPull(pane) >= FOOTER_PULL_INTENT ? AppColors.textPrimary : AppColors.textTertiary)
+          .animation({ duration: 150, curve: Curve.EaseOut })
+      }
+    }
+    .translate({ y: -6 * Math.min(1, this.footerPull(pane)) })
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  LoadMoreFooter(pane: ThreadPane) {
     ListItem() {
       Column() {
         Row() {
-          if (this.isLoadingMore) {
+          if (pane.id === this.activeId && this.isLoadingMore) {
             LoadingProgress().width(16).height(16).color(AppColors.textTertiary)
             Text('加载更多...').fontSize(13).fontColor(AppColors.textTertiary).margin({ left: 8 })
-          } else if (this.mgr.loadedPageEnd >= this.mgr.totalPages && this.mgr.posts.length > 0) {
-            Text('已加载全部回复').fontSize(13).fontColor(AppColors.textTertiary)
+          } else if (pane.id === this.activeId) {
+            if (this.busyEdge < 0 || (this.mgr.loadedPageEnd >= this.mgr.totalPages && this.mgr.posts.length > 0)) {
+              this.ReplyFooter(pane)
+            }
+          } else if (pane.page === this.mgr.totalPages && pane.source.totalCount() > 0) {
+            this.ReplyFooter(pane)
           }
         }.width('100%').justifyContent(FlexAlign.Center)
       }.width('100%').height(NAV_BAR_H).justifyContent(FlexAlign.Center)

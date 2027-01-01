@@ -1,3 +1,4 @@
+import { alignReadingAnchor, ReadingGesture } from '../common/components/ReadingGesture'
 import { CustomContentDialog, LengthMetrics } from '@kit.ArkUI'
 import { common, Context } from '@kit.AbilityKit'
 
@@ -280,6 +281,25 @@ export struct ThreadTreePanel {
   /** 当前是否只看楼主（树内按楼主过滤重建）。 */
   @State authorOnly: boolean = false
   /** 握姿：决定底部回复按钮贴左还是贴右。 */
+  @State private resumeSpace: number = 0
+  private resumeTicket: number = 0
+  private drag: ReadingGesture = new ReadingGesture()
+  @State private barHidden: boolean = false
+
+  private autoResumeEnabled(): boolean {
+    return appStore.settings.recordReadingProgress && appStore.settings.autoResumeReading
+  }
+
+  private handleListTouch(event: TouchEvent): void {
+    const down = event.type === TouchType.Down
+    if (down) this.resumeTicket++
+    this.drag.touch(event, this.fetchGeneration, false, false,
+      (hidden: boolean): void => {
+        if (this.autoResumeEnabled() && this.pendingTarget?.source === LocateSource.RESUME) this.clearPendingTarget(LocateState.NONE)
+        if (this.barHidden !== hidden) this.barHidden = hidden
+      })
+  }
+
   @State holdingStatus: HoldingHandStatus = appStore.settings.holdingHand as HoldingHandStatus
   /** 跟踪对话框中选中的跟踪时长（天），由 ThreadTrackContent 回写。 */
   @State private trackKeepDays: number = TRACK_DEFAULT_KEEP_DAYS
@@ -551,6 +571,8 @@ export struct ThreadTreePanel {
     this.readingResumeHandled = false
     this.allPosts = []
     this.pageByPid = new Map<number, number>()
+    this.resumeSpace = 0
+    this.barHidden = false
     this.treeModel = null
     this.treeReady = false
     this.treeDataSource.clear()
@@ -1273,6 +1295,7 @@ export struct ThreadTreePanel {
       return
     }
     const next: ThreadTreeRow[] = model.rows
+    if (next.length !== this.lastRows.length) this.resumeSpace = 0
     /*
      * 内容版本必须先于 diff 结算：新旧行是两批对象，只有与上一版可见行比较后
      * 才知道哪些行的可见内容真的变了，键才会跟着变（见 buildRowKey 注释）。
@@ -1482,6 +1505,16 @@ export struct ThreadTreePanel {
       return
     }
     this.targetToastPending = false
+    if (this.autoResumeEnabled() && target.source === LocateSource.RESUME && !filtered) {
+      if (!this.listMounted) return
+      clearTimeout(this.targetToastTimer)
+      this.targetToastTimer = setTimeout((): void => {
+        if (this.pendingTarget === target && this.listMounted && this.targetState === LocateState.READY) {
+          this.activatePendingTarget()
+        }
+      }, 0)
+      return
+    }
     const baseText: string = filtered
       ? (target.source === LocateSource.RESUME ? '上次阅读位置不在只看楼主视图内' : '目标楼层不在只看楼主视图内')
       : (target.source === LocateSource.RESUME ? '检测到上次阅读进度' : '目标楼层已加载')
@@ -1542,6 +1575,17 @@ export struct ThreadTreePanel {
       return
     }
     this.viewportMoved = true
+    if (this.autoResumeEnabled() && target.source === LocateSource.RESUME) {
+      const generation = this.fetchGeneration
+      const ticket = ++this.resumeTicket
+      this.lastScrollStart = index
+      const inset = this.archiveCoverageHint.length ? 0 : TitleScrollEffect.getContentStartOffset(this.statusBarHeight)
+      alignReadingAnchor(this.scroller, index, inset,
+        (): boolean => this.listMounted && generation === this.fetchGeneration && ticket === this.resumeTicket &&
+          this.treeDataSource.findIndexByPid(pid) === index,
+        (gap: number): void => { this.resumeSpace = gap })
+      return
+    }
     this.scroller.scrollToIndex(index, false, ScrollAlign.CENTER)
     this.highlightRow(pid)
     appStore.showToast(target.source === LocateSource.RESUME ? '已恢复上次阅读位置' : '已定位到该楼层')
@@ -1982,17 +2026,18 @@ export struct ThreadTreePanel {
   }
 
   /**
-   * 视口中心锚点行下标；中心落在折叠行时向上下就近取一个楼层行。
+   * 视口锚点行下标；锚点落在折叠行时向上下就近取一个楼层行。
    *
    * @returns 行下标；无可用行返回 -1
    */
-  private resolveAnchorIndex(): number {
+  private resolveAnchorIndex(atTop: boolean = false): number {
     const model: ThreadTreeModel | null = this.treeModel
     if (model === null || model.rows.length === 0) {
       return -1
     }
     const rows: ThreadTreeRow[] = model.rows
-    const index: number = Math.max(0, Math.min(this.lastScrollCenter, rows.length - 1))
+    const index: number = Math.max(0, Math.min(atTop ? this.lastScrollStart : this.lastScrollCenter, rows.length - 1))
+    // 若遇折叠提示行，记录附近真实楼层。
     if (rows[index].post !== null) {
       return index
     }
@@ -2094,7 +2139,7 @@ export struct ThreadTreePanel {
       // 离线存档不记录进度（与列表页同一口径）：存档是回看快照，进度域只服务在线阅读
       !this.isSavedSource() &&
       this.treeReady &&
-      // 导航事务进行中，rows 与 lastScrollCenter 可能暂时不同步
+      // 导航事务进行中，rows 与 lastScrollStart 可能暂时不同步
       !this.navigationPending &&
       // 锚点补偿是程序化滚动，不能当成阅读位置
       !this.compensating
@@ -2115,9 +2160,9 @@ export struct ThreadTreePanel {
   /**
    * 记录当前树内阅读位置。
    *
-   * 锚点取视口中心行（与还原时的居中定位同源对称）。与列表页不同，树视图没有分页窗口，
+   * 默认取视口中心，自动恢复时取顶部行。与列表页不同，树视图没有分页窗口，
    * 定位依据是**扁平可见行**，因此记录的是：
-   * - `pid` / `rootPid`：锚点楼层及所属根（恢复时先展开根再居中）；
+   * - `pid` / `rootPid`：锚点楼层及所属根（恢复时先展开根再定位）；
    * - `page`：锚点楼层所属服务端页码（诊断快照；切换阅读方式不携带位置）。
    *
    * 刻意不记录扁平行下标：它会随折叠/展开与只看楼主过滤漂移，无法作为可靠的定位依据。
@@ -2126,7 +2171,7 @@ export struct ThreadTreePanel {
     if (!this.shouldRecordProgress()) return
     const model: ThreadTreeModel | null = this.treeModel
     if (model === null) return
-    const index: number = this.resolveAnchorIndex()
+    const index: number = this.resolveAnchorIndex(this.autoResumeEnabled())
     if (index < 0) return
     const row: ThreadTreeRow = model.rows[index]
     const post: PostInfo | null = row.post
@@ -3609,7 +3654,9 @@ export struct ThreadTreePanel {
     .contentStartOffset(this.archiveCoverageHint.length > 0
       ? 0 : TitleScrollEffect.getContentStartOffset(this.statusBarHeight))
     .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring)
+    .contentEndOffset(this.resumeSpace)
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    .onTouch((event: TouchEvent): void => this.handleListTouch(event))
     .cachedCount(6)
     // 只对 LazyForEach 的**增量插入/删除**生效（`onDataReloaded` 不生效）：
     // 这也是数据源必须改走 `onDatasetChange` 的原因
@@ -3673,6 +3720,7 @@ export struct ThreadTreePanel {
     })
     .onAppear((): void => {
       this.listMounted = true
+      if (this.autoResumeEnabled() && this.pendingTarget?.source === LocateSource.RESUME) this.promptTargetReady()
       this.syncTitleScrollEffect()
     })
     .onDisAppear((): void => {
@@ -3808,5 +3856,9 @@ export struct ThreadTreePanel {
     .width('100%').padding({ left: 16, right: 16, bottom: 16 + this.navBarHeight })
     .alignItems(VerticalAlign.Center)
     .justifyContent(this.holdingStatus === HoldingHandStatus.LEFT_HAND_HELD ? FlexAlign.Start : FlexAlign.End)
+    .translate({ y: this.barHidden ? 100 + this.navBarHeight : 0 })
+    .opacity(this.barHidden ? 0 : 1)
+    .animation({ duration: 240, curve: Curve.EaseInOut })
+    .hitTestBehavior(this.barHidden ? HitTestMode.None : HitTestMode.Default)
   }
 }

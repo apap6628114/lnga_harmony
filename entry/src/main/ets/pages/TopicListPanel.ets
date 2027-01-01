@@ -1,3 +1,4 @@
+import { ReadingGesture, PullHint } from '../common/components/ReadingGesture'
 /**
  * 主题列表面板 - 统一版, 所有断点共用
  * 第二列(板块堆栈) 或 第三列(活动栈) 均可使用
@@ -165,6 +166,32 @@ export struct TopicListPanel {
   @Prop author: string = ''
   @Prop searchpost: string = ''
   @Prop showBack: boolean = true
+  private drag: ReadingGesture = new ReadingGesture()
+  @State private barHidden: boolean = false
+  @State private pullProgress: number = 0
+  @State private busyEdge: number = 0
+
+  private handleListTouch(event: TouchEvent): void {
+    const down = event.type === TouchType.Down
+    const eligible = down && !this.isLoading && !this.busyEdge
+    const top = eligible && this.scroller.currentOffset().yOffset <=
+      1 - TitleScrollEffect.getContentStartOffset(this.statusBarHeight)
+    const action = this.drag.touch(event, this.mgr.getGeneration(), top, false,
+      (hidden: boolean): void => {
+        if (this.barHidden !== hidden) this.barHidden = hidden
+      })
+    if (this.drag.pull !== 0) {
+      this.pullProgress = this.drag.pull
+    } else if (this.pullProgress !== 0) {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
+        this.pullProgress = 0
+      })
+    }
+    if (action && !this.busyEdge) {
+      this.refreshTopics()
+    }
+  }
+
   @State holdingStatus: HoldingHandStatus = appStore.settings.holdingHand as HoldingHandStatus
   @State holdingDetected: boolean = false
   @State isLoading: boolean = true
@@ -405,7 +432,7 @@ export struct TopicListPanel {
       return
     }
     this.handledFavoriteMutationVersion = mutationVersion
-    this.loadTopics(1, false)
+    this.loadTopics(1, false, true)
   }
 
   /**
@@ -515,7 +542,7 @@ export struct TopicListPanel {
       throw new Error(result.error || '发帖失败')
     }
     appStore.showToast('发帖成功')
-    this.loadTopics(1)
+    this.loadTopics(1, true, true)
     if (result.tid > 0) {
       // 发帖成功跳转到新帖（无 pid 定位意图），来源归主题列表面板
       routerStore.navigateActivity(Screen.thread(String(result.tid), 1, '', ThreadSource.TOPIC_LIST))
@@ -629,7 +656,7 @@ export struct TopicListPanel {
       appStore.showToast(show ? `已显示“${subBoard.name}”` : `已屏蔽“${subBoard.name}”`)
       // 子版块显示设置改变了服务端列表，其余排序模式缓存随之过期，统一失效重建
       this.modeStates.clear()
-      await this.loadTopics(1)
+      await this.loadTopics(1, true, true)
     } catch (e) {
       this.replaceSubBoardSelection(subBoard.filterId, previous)
       appStore.showToast((e as Error).message || '修改子版块显示设置失败')
@@ -693,56 +720,19 @@ export struct TopicListPanel {
   }
 
 
-  private async loadTwentyFourTopics(): Promise<void> {
-    this.hasError = false
-    this.mgr.clearPrefetchedPages()
-    const gen: number = this.mgr.getGeneration()
+  // 整表刷新时让相同 tid 的卡片也重建，显示最新回复数和预览。
+  private listRevision: number = 0
 
-    try {
-      // 官方 subject/hot：一次请求返回该 days 时间窗的完整热度榜
-      // （服务端热度排序，忽略 _page；days=1 约 32 条 / 7 约 230 条 / 30 约 930 条），
-      // 整表缓存后本地切片翻页，不再需要并发拉页/时间窗过滤/回复数排序/截断。
-      const params: TopicListParams = this.buildTopicParams(1)
-      const result: TopicListResult = await withTimeout<TopicListResult>(
-        getTopicList(appStore.auth.token, params, appStore.settingsStore.getBlacklistIds(),
-          appStore.settingsStore.getEnabledKeywords()), 15000)
-      if (gen !== this.mgr.getGeneration()) return
+  private refreshTopics(): void {
+    if (!this.isLoading) this.loadTopics(1, true, true)
+  }
 
-      if (!result.ok || !result.data) {
-        this.hasError = true
-        this.errorMsg = result.error || '加载失败'
-        return
-      }
-
-      const all: object[] = result.data.threadPageList
-      this.twentyFourCache = all
-      if (this.canManageCurrentBoard()) {
-        // 热门接口不返回 subForum，热门模式下子版块筛选面板不适用
-        this.subBoards = []
-      }
-
-      const firstPageLen: number = all.length > 20 ? 20 : all.length
-      const firstPage: object[] = []
-      for (let i = 0; i < firstPageLen; i++) {
-        firstPage.push(all[i])
-      }
-      this.mgr.replaceWith(firstPage, 1, all.length > 0 ? Math.ceil(all.length / 20) : 0)
-      this.threadsDataSource.replaceAll(firstPage)
-      this.saveCurrentModeState()
-    } catch (e) {
-      if (gen === this.mgr.getGeneration()) {
-        this.hasError = true
-        this.errorMsg = (e as Error).message || '加载失败'
-      }
-    } finally {
-      // 代际校验：模式切换后的过期会话不得复位新会话的加载态
-      if (gen === this.mgr.getGeneration()) {
-        clearTimeout(this.loadingDelayTimer)
-        this.loadingDelayTimer = -1
-        this.loadingContentOpacity = 0
-        this.isLoading = false
-        this.isLoadingMore = false
-      }
+  private showLoadError(message: string, keepingList: boolean): void {
+    if (keepingList) {
+      appStore.showToast(message || '刷新失败')
+    } else {
+      this.hasError = true
+      this.errorMsg = message || '加载失败'
     }
   }
 
@@ -783,40 +773,38 @@ export struct TopicListPanel {
   /**
    * 加载主题列表页。
    *
+   * @param preserve - 同一列表刷新时保留现有数据，成功后再替换。
    * @param page - 目标页码（1 基）；`page === 1` 表示整表重建
    * @param scrollToTop - 整表重建后是否显式回顶。**被动刷新必须传 false**：本方法也由
    *   `onFavoriteTopicVersionChange`（其他入口改动了服务端收藏关系）触发，此时用户并未要求刷新，
    *   把长列表拽回顶部会直接打断阅读（见 scrollListToTop 的契约）
    */
-  private async loadTopics(page: number, scrollToTop: boolean = true): Promise<void> {
+  private async loadTopics(page: number, scrollToTop: boolean = true, preserve: boolean = false): Promise<void> {
+    const keepingList = preserve && page === 1 && this.mgr.threads.length > 0
     const gen: number = this.mgr.nextGeneration()
+    this.mgr.prefetchInProgress = false
     const authScope: AuthScope = AuthScope.capture(appStore.auth, 0)
     const favoriteFolderId: string = this.favor
     if (page === 1) {
-      this.titleScrollEffectProgress = 0
       this.isLoading = true
-      this.loadingContentOpacity = 0
-      clearTimeout(this.loadingDelayTimer)
-      this.loadingDelayTimer = setTimeout((): void => {
-        if (this.isLoading) {
-          this.getUIContext()?.animateTo({ duration: 150, curve: Curve.EaseInOut }, (): void => {
-            this.loadingContentOpacity = 1
-          })
-        }
-      }, 400)
+      this.busyEdge = keepingList && scrollToTop ? 1 : 0
+      this.isLoadingMore = false
       this.hasError = false
       this.mgr.clearPrefetchedPages()
-      // 清空残留数据：避免加载中切走时把上一模式的 threads 以当前模式 key 存入缓存，
-      // 也防止过期会话期间残留列表被渲染/翻页混排
-      this.mgr.threads = []
-      this.threadsDataSource.clear()
-      if (scrollToTop) {
-        // 数据源重建后显式回顶：隐含夹紧的位置相关行为不可靠（见 scrollListToTop）
-        this.scrollListToTop()
-      }
-      if (this.sortMode === 'hot') {
-        await this.loadTwentyFourTopics()
-        return
+      clearTimeout(this.loadingDelayTimer)
+      if (!keepingList) {
+        // 切换板块、排序或时间窗时不能展示上一数据源的帖子。
+        this.titleScrollEffectProgress = 0
+        this.mgr.threads = []
+        this.threadsDataSource.clear()
+        this.loadingContentOpacity = 0
+        this.loadingDelayTimer = setTimeout((): void => {
+          if (this.isLoading) {
+            this.getUIContext()?.animateTo({ duration: 150, curve: Curve.EaseInOut }, (): void => {
+              this.loadingContentOpacity = 1
+            })
+          }
+        }, 400)
       }
     } else {
       this.isLoadingMore = true
@@ -835,36 +823,48 @@ export struct TopicListPanel {
         !authScope.isCurrent(appStore.auth, 0)) return
       if (result.ok && result.data) {
         const list: object[] = result.data.threadPageList
-        this.recordFavoriteTopics(list, favoriteFolderId)
         if (page === 1) {
-          this.subBoards = this.canManageCurrentBoard() ? result.data.subBoardList : []
-          this.mgr.replaceWith(list, page, result.data.pagination.totalPages)
-          this.threadsDataSource.replaceAll(list)
+          // 热门接口一次返回整个时间窗，首屏与普通模式共用成功提交和失败保留逻辑。
+          const hot = this.sortMode === 'hot'
+          const firstPage = hot ? list.slice(0, 20) : list
+          if (hot) this.twentyFourCache = list
+          this.subBoards = !hot && this.canManageCurrentBoard() ? result.data.subBoardList : []
+          this.mgr.replaceWith(firstPage, page, hot ? Math.ceil(list.length / 20) : result.data.pagination.totalPages)
+          this.listRevision++
+          this.threadsDataSource.replaceAll(firstPage)
           this.saveCurrentModeState()
+          if (scrollToTop) {
+            this.titleScrollEffectProgress = 0
+            this.scrollListToTop()
+          }
         } else {
           const added: object[] = this.mgr.appendWith(list, page, result.data.pagination.totalPages)
           if (added.length > 0) {
             this.threadsDataSource.appendAll(added)
           }
         }
-        this.triggerPrefetch()
+        if (this.sortMode !== 'hot') {
+          this.recordFavoriteTopics(list, favoriteFolderId)
+          this.triggerPrefetch()
+        }
       } else if (page === 1) {
-        this.hasError = true
-        this.errorMsg = result.error || '加载失败'
+        this.showLoadError(result.error || '加载失败', keepingList)
       }
     } catch (e) {
       // 代际校验：过期会话的失败不得污染新模式/新板块的 UI 状态
-      if (page === 1 && gen === this.mgr.getGeneration()) {
-        this.hasError = true
-        this.errorMsg = (e as Error).message || '加载失败'
+      if (page === 1 && gen === this.mgr.getGeneration() && this.favor === favoriteFolderId &&
+        authScope.isCurrent(appStore.auth, 0)) {
+        this.showLoadError((e as Error).message, keepingList)
       }
-    }
-    if (gen === this.mgr.getGeneration()) {
-      clearTimeout(this.loadingDelayTimer)
-      this.loadingDelayTimer = -1
-      this.loadingContentOpacity = 0
-      this.isLoading = false
-      this.isLoadingMore = false
+    } finally {
+      if (gen === this.mgr.getGeneration()) {
+        clearTimeout(this.loadingDelayTimer)
+        this.loadingDelayTimer = -1
+        this.loadingContentOpacity = 0
+        this.isLoading = false
+        this.busyEdge = 0
+        this.isLoadingMore = false
+      }
     }
   }
 
@@ -1001,6 +1001,8 @@ export struct TopicListPanel {
   private switchToMode(): void {
     // 废弃在途请求（预取/翻页），防止旧模式响应回写当前模式
     this.mgr.nextGeneration()
+    this.mgr.prefetchInProgress = false
+    this.busyEdge = 0
     const cached: TopicModeState | undefined = this.modeStates.get(this.currentModeKey())
     if (cached !== undefined && cached.threads.length > 0) {
       this.restoreModeState(cached)
@@ -1043,7 +1045,7 @@ export struct TopicListPanel {
    * 避免触及列表边界触发系统回弹动画
    */
   private tryLoadNext(): void {
-    if (this.isLoadingMore || this.mgr.currentPage >= this.mgr.totalPages) return
+    if (this.isLoading || this.isLoadingMore || this.mgr.currentPage >= this.mgr.totalPages) return
     const nextPage: number = this.mgr.currentPage + 1
     if (this.mgr.hasPrefetchedPage(nextPage)) {
       const added: object[] = this.mgr.commitPrefetchedPage(nextPage)
@@ -1204,7 +1206,7 @@ export struct TopicListPanel {
               })
             }
           }
-          if (this.isLoading) {
+          if (this.isLoading && this.mgr.threads.length === 0) {
             ListItem() {
               Column() {
                 LoadingStateView()
@@ -1260,7 +1262,7 @@ export struct TopicListPanel {
                  条目本体不设圆角、不设描边、不设底色——与页面同底色。 */
             }, (thread: object) => {
               const t = thread as Record<string, Object>
-              return String(t['tid'] ?? '')
+              return String(this.listRevision) + '_' + String(t['tid'] ?? '')
             })
             ListItem() {
               Row() {
@@ -1281,7 +1283,8 @@ export struct TopicListPanel {
            "上下横线 0 间隔"——线即是唯一的边界信号，条目本体不带圆角/描边/底色。 */
         .divider({ strokeWidth: 0.5, color: AppColors.separator })
         .lanes(new BreakpointType(1, 1, 1).getValue(this.currentBreakpoint), 12)
-        .edgeEffect(EdgeEffect.Spring)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .onTouch((event: TouchEvent): void => this.handleListTouch(event))
         .cachedCount(3)
         .contentStartOffset(TitleScrollEffect.getContentStartOffset(this.statusBarHeight))
         .linearGradientBlur(
@@ -1320,6 +1323,8 @@ export struct TopicListPanel {
       }
       .width('100%').height('100%')
 
+      PullHint({ progress: this.pullProgress, busy: this.busyEdge,
+        topInset: TitleScrollEffect.getContentStartOffset(this.statusBarHeight), bottomInset: this.navBarHeight })
       PanelNavBar({
         title: this.boardName,
         scrollEffectProgress: this.titleScrollEffectProgress,
@@ -1367,7 +1372,7 @@ export struct TopicListPanel {
           .width('100%').height('100%').alignContent(Alignment.Center)
         }
       }
-      HdsMaterialHost({ barWidth: 44, barHeight: 44, onTap: () => this.loadTopics(1) }) {
+      HdsMaterialHost({ barWidth: 44, barHeight: 44, onTap: () => this.refreshTopics() }) {
         Stack() {
           Image($r('app.media.icon_refresh'))
             .width(22).height(22)
@@ -1378,6 +1383,10 @@ export struct TopicListPanel {
         .width('100%').height('100%').alignContent(Alignment.Center)
       }
     }.width('100%').justifyContent(this.holdingStatus === HoldingHandStatus.LEFT_HAND_HELD ? FlexAlign.Start : FlexAlign.End)
+    .translate({ y: this.barHidden ? 100 + this.navBarHeight : 0 })
+    .opacity(this.barHidden ? 0 : 1)
+    .animation({ duration: 240, curve: Curve.EaseInOut })
+    .hitTestBehavior(this.barHidden ? HitTestMode.None : HitTestMode.Default)
     .padding({ left: this.holdingStatus === HoldingHandStatus.LEFT_HAND_HELD ? 16 : 0, right: this.holdingStatus === HoldingHandStatus.LEFT_HAND_HELD ? 0 : 16, bottom: 16 + this.navBarHeight })
   }
 
