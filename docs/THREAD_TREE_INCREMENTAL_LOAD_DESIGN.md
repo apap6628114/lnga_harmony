@@ -289,14 +289,14 @@ ENTERING ──第1页到达──▶ STREAMING ──全部页覆盖──▶ C
 > - **都不自动跳**，数据到了给「可前往」信号，由用户点；
 > - 体验重点不在「跳」，而在**等待期的感知**，以及**未就绪时绝不给出无效的跳转入口**。
 
-#### 3.6.1 一个「待定位目标」模型，三种来源
+#### 3.6.1 一个「待定位目标」模型，四种来源
 
 ```ts
 class LocateTarget {
   pid: number          // 目标楼层 pid
   page: number         // 目标页码（可 -1；只用于读屏文案，视觉不展示）
   rootPid: number      // 已知的所属根（恢复进度时有；其余为 -1，就绪后再查）
-  source: string       // 'resume' | 'route' | 'user'
+  source: string       // 'resume' | 'route' | 'user' | 'refresh'
   label: string        // 「上次阅读位置」/「第 812 楼」
 }
 ```
@@ -306,9 +306,19 @@ class LocateTarget {
 | `resume` | 进入时读到 `tree_reading_progress` | **不能覆盖任何已有目标** | 路由带 pid 时不登记 |
 | `route` | 路由 `threadPid` 非空（引用 `→` / 同帖链接 / 深链） | 覆盖 resume | 进入时的明确意图 |
 | `user` | 加载中点了未加载楼层的 `→` / 同帖链接 | **总是覆盖**（含 route） | 用户当下意图优先级最高；同一时刻只保留一个 |
+| `refresh` | `loadTree(true)` 整帖刷新/重抓前，以当前中心行 pid 作刷新锚点 | **不能覆盖已有目标**（已有 `pendingTarget` 时保留原目标） | 刷新专用：不弹「上次阅读位置」，就绪后静默恢复原中心行（详见 §3.6.5） |
 
-**同一时刻只有一个目标**（`pendingTarget`）。三种来源共享同一套「等待 → 就绪 → 用户决定」流程，只有文案不同。
-`canOverrideTarget` 的规则即上表：`resume` 只在无目标时生效，`route`/`user` 都可覆盖当前目标。
+**同一时刻只有一个目标**（`pendingTarget`）。四种来源共享同一套「等待 → 就绪」状态机，只有文案与自动恢复策略不同。
+`canOverrideTarget` 的规则即上表：`resume` / `refresh` 只在无目标时生效，`route` / `user` 都可覆盖当前目标。
+
+刷新时的目标登记顺序（`loadTree(keepSubject)`，策略函数 `shouldRegisterEnteringTarget` / `shouldRegisterRefreshAnchor`）：
+
+1. **首次进入**（`keepSubject=false`）：总是登记进入目标（路由 pid 优先，其次阅读进度）。
+2. **刷新且已有 `pendingTarget`**：保留原目标，既不重放进入目标，也不登记刷新锚点。
+3. **刷新且无目标、刷新前有内容**（`currentCenterPid() >= 0`）：只登记 `REFRESH` 锚点，**不重放**
+   路由/阅读进度目标（否则进入目标会先占据 `pendingTarget`，刷新锚点不登记，刷新后仍弹旧提示或跳转）。
+4. **刷新且无目标、刷新前无内容**（如首屏失败后的错误重试）：不登记刷新锚点，按进入目标登记
+   （路由/阅读进度）。
 
 #### 3.6.2 目标生命周期
 
@@ -346,8 +356,8 @@ class LocateTarget {
 | --- | --- | --- | --- |
 | 1 | `allPosts` 中不存在该 pid，且目标页**未**提交 | `WAITING` | 胶囊 `LOADING_WAIT`（只有 `12/29` + 停止图标） |
 | 2 | `allPosts` 中不存在该 pid，且目标页**已**提交 | `MISSING` | **静默清除**（不弹"楼层已删除"） |
-| 3 | `allPosts` 中有、当前模型 `postByPid` 中**没有** | `FILTERED`（被只看楼主过滤） | Toast「上次阅读位置不在只看楼主视图内 · 查看全部」 |
-| 4 | 当前模型 `postByPid` 中有 | `READY` | Toast「检测到上次阅读进度 · 前往查看」 |
+| 3 | `allPosts` 中有、当前模型 `postByPid` 中**没有** | `FILTERED`（被只看楼主过滤） | `resume`：Toast「上次阅读位置不在只看楼主视图内 · 查看全部」；`refresh`：静默清除不提示 |
+| 4 | 当前模型 `postByPid` 中有 | `READY` | `resume`：Toast「检测到上次阅读进度 · 前往查看」；`route`/`user`：Toast「目标楼层已加载 · 前往查看」；`refresh`：不弹 Toast，静默恢复原中心行 |
 
 - 第 1/2 条的「目标页」在 `target.page <= 0`（未知，典型是路由 pid）时**不可判定**：只能等 `COMPLETE` 时按「全帖已到仍不在 `allPosts`」判 `MISSING`，在此之前一直 `WAITING`。
 - `target.page` 未知时读屏描述退化为「载入到第 812 楼 12/29 页」；视觉本来就没有刻度，不受影响。
@@ -383,6 +393,7 @@ class LocateTarget {
 - **登记即就绪时补发一次**（2026-11-08 修复）：抓取服务命中 90 秒缓存时，第 1 页在 `loadTree` 的**同步阶段**就交付，树会**先于**阅读进度读盘（Preferences）建好；读盘返回并登记目标时它已经在树里，状态直接是 `READY` / `FILTERED`，再也不会出现 `WAITING → READY` 的状态变化。提示不能只挂在「状态变化」上——登记后若目标已可操作，必须补发一次（`ThreadTreePanel.promptTargetReady()`），否则缓存命中的进入永远看不到「前往查看 / 查看全部」，用户没有任何入口回到上次阅读位置。
 - **次通道（可选）**：若用户正在滚动，等 `onScrollStop` 再弹；不震动、不抢焦点。
 - **不自动跳**：无论等多久都不改变当前视口。用户点「前往查看」→ 展开所属根 → 居中 → 高亮 2s → Toast「已恢复上次阅读位置」；点「查看全部」→ 关闭只看楼主后立即定位。
+- **刷新锚点（`refresh`）例外**：刷新/整帖重抓/错误重试不是重新进入，不弹「检测到上次阅读进度」也不提供「前往查看」；开启「自动恢复阅读位置」时也不会把刷新前中心楼层顶对齐。`refresh` 目标在 `READY` 后（无论自动恢复开关是否开启）静默 `scrollToIndex(center)` 恢复刷新前中心行，不高亮、不弹 Toast、不主动标记用户移动视口（阅读进度仍按既有 `onScrollIndex` 门禁记录）；用户开始纵向拖动列表会取消尚未执行的自动恢复。真正入口的 `resume` 行为完全不变。
 - **过期**：Toast 是单条替换、4.3 秒消失；用户忽略后不再重复提示（本次目标保留到加载结束，期间若再次满足条件仍只弹一次）。
 - **不再有 30 秒自动收起**：Toast 自身 4.3 秒消失；胶囊转为常驻的已加载态，不参与目标生命周期。
 
@@ -480,6 +491,8 @@ canRecord = 设置开启 && treeReady && !navigationPending && !compensating
 4. **回复后刷新的诉求是另一个问题**：已按「抓 1 页 + 服务端数据局部合并」落地（§3.11.4）；不采用本地乐观插入——树页乐观要新增行并估楼号，会破坏 `allPosts` 的连续前缀与行 diff 的超序列前提。
 
 **结论**：手动刷新保持现状（刷新 = 整页重来），但要把现状明确写进契约，避免后续误以为是增量加载的遗漏。若后续要做，建议单独立项（§8 P2 保留占位）。
+
+> 刷新锚点语义：`loadTree(true)` 仅在刷新前有内容且无 `pendingTarget` 时把中心行登记为独立的 `LocateSource.REFRESH` 目标（不是 `RESUME`），且不重放路由/阅读进度进入目标。它就绪后只静默居中恢复原位置，不触发自动恢复的顶对齐，不弹「上次阅读位置」；错误重试与整帖重抓走同一路径，因此不会跳顶。已有 `pendingTarget`（路由/用户/恢复目标）时保留原目标，不覆盖；无内容重试才走进入目标登记。
 
 #### 3.11.4 回复 / 编辑后的局部刷新（已落地）
 
@@ -758,7 +771,7 @@ private appendAnchorScheduled: boolean = false
 | --- | --- | --- |
 | E1 | `ThreadTreePanel.aboutToDisappear` | 清理新增的所有定时器：就绪 Toast 延时、锚点 `scheduled`、首屏延迟；`pendingTarget` 置空 |
 | E2 | 全页 | 用 `phase` 取代 `isLoading` 的加载态语义；`BottomBar` 条件从 `treeReady && !isLoading` 改为 `phase !== ENTERING`；保留 `treeReady` 作为"至少有一页数据" |
-| E3 | `loadTree(true)`（刷新） | 保留 `pendingTarget`（重置为 WAITING 重新判定）、保留 `refreshAnchorPid`、重置 `viewportMoved`；刷新期间不记录进度 |
+| E3 | `loadTree(true)`（刷新） | 保留 `pendingTarget`（重置为 WAITING 重新判定）；仅无目标且刷新前有内容时登记 `LocateSource.REFRESH`（不重放进入目标），无内容时才登记进入目标；重置 `viewportMoved`；刷新期间不记录进度 |
 | E4 | 胶囊 | 数字宽度用 `MeasureUtils.measureText` 按**当前文本**实测，材质块宽度由各段显式相加；文案 `maxLines(1) + TextOverflow.Ellipsis`；系统字号放大时数字可省略，但不能顶掉「停止图标/重试」 |
 | E5 | Toast | 只在页面处于前台栈顶时弹（多列覆盖时属于后台，不抢当前页面的 Toast）；没有可靠的可见性信号时降级为「不弹」 |
 | E6 | 日志 | 新增 `tree-commit page=.. rows=.. ops=add:3/change:1/reload:0 anchor=..`、`tree-target state=.. pid=.. page=..`、`tree-anchor restore from=.. to=..`——线上问题只能靠这三类日志定位 |
@@ -918,7 +931,7 @@ P0 内部建议按这个顺序落地，便于中途验证：
 4. **删除旧路径**：`scheduleNavigation` / `applyNavigation` / `resolveNavigationPid` / `tryRestoreTreeProgress` / `resumeTreeProgress` / `goToResumedPosition` / `applyTreeResume` / `beginViewLoaded` / `commitFailedPartial` / `recordBrowseHistory` 及相关字段已移除（无开关，避免死代码）；`rebuildTree()` 亦已删除。
 5. **胶囊图标不用图片资源**：错误用文本 `!`、加载/停止中均用 `LoadingProgress`，避免新增未存在的 `$r` 资源导致编译失败（v5 已去掉 `READY` 态，不再有 `↓`）。
 6. **多列覆盖时不弹 Toast 的判定未实现**（§4.11 E5 降级）：当前只在 `scrolling` 时不弹；没有可靠的页面可见性信号，接受多列下可能多弹一次。
-7. **刷新仍整页重来**（§3.11 既定结论），刷新前的中心楼层登记为 `RESUME` 目标，等数据到达后由 Toast「前往查看」承担定位。
+7. **刷新仍整页重来**（§3.11 既定结论），刷新前的中心楼层登记为独立的 `REFRESH` 源；就绪后静默居中恢复原位置，不顶对齐、不弹「上次阅读位置」（2027-01-02 拆分，原实现错误复用 `RESUME` 导致自动恢复开启时跳顶）。
 8. **`pageByPid` 随每次提交下发**（新增字段）：否则增量期间的进度记录只能用第 1 页的映射，恢复时目标页码会错。
 
 ### 10.3 门禁结果
@@ -1223,3 +1236,28 @@ P0 内部建议按这个顺序落地，便于中途验证：
     会永久停在 `WAITING`，导致阅读进度整场不落盘（`decideTargetState` 的既有边界）；
   - `BBCodeUnit.test.ets` 有 16 个 `it` 位于 `describe` 之外，Hypium 汇总不计入
     （`class=null`），与本次改动无关。
+
+### 10.16 刷新锚点与阅读恢复来源拆分（2027-01-02）
+
+- **缺陷**：`loadTree(true)` 把刷新前中心楼层登记为 `LocateSource.RESUME`。开启「自动恢复阅读位置」后，
+  `showTargetToast` 对所有 `RESUME` 目标自动 `activatePendingTarget` 并按 `alignReadingAnchor` 顶对齐，
+  于是菜单刷新、错误重试、回复/编辑合并失败后的整帖重抓都会跳到顶部；未开启自动恢复时又会弹
+  「检测到上次阅读进度 · 前往查看」，把刷新锚点误报成上次阅读位置。
+- **修法**：新增独立来源 `LocateSource.REFRESH`：
+  - `ThreadTreeLocatePolicy`：`canOverrideTarget` 把 `REFRESH` 与 `RESUME` 同样视为低优先级；
+    `isAutoRestoredSource` / `shouldAutoActivateTarget` 统一判定自动恢复（`REFRESH` 不受自动恢复开关影响，
+    `RESUME` 仍依赖开关）；`formatTargetLabel(REFRESH)` 为「刷新前位置」。
+  - `ThreadTreePanel.loadTree(true)`：已有 `pendingTarget` 时保留原目标，不重新登记进入目标也不登记刷新锚点；
+    无目标时把当前中心行登记为 `REFRESH`。`onAppear` 与触摸取消按 `isAutoRestoredSource` 判定。
+  - `showTargetToast`：`REFRESH` 被过滤时静默清除，不弹「上次阅读位置」；就绪后自动激活但不弹 Toast。
+  - `activatePendingTarget`：`REFRESH` 只做 `scrollToIndex(CENTER)` 静默居中，不高亮、不弹 Toast、
+    不主动置 `viewportMoved`；`RESUME` 的自动顶对齐与 Toast 行为保持不变。
+- **登记顺序修正（复核补充）**：`loadTree(true)` 原先写成 `if (!keepSubject || pendingTarget === null) registerEnteringTarget()`，
+  有内容且无目标时会先重放路由/阅读进度目标，使 `pendingTarget` 非空、`refreshAnchorPid` 退化为 -1，
+  刷新锚点不登记。现改为：仅 `!keepSubject` 登记进入目标；`keepSubject` 且已有目标保留；`keepSubject`
+  且无目标时，有内容只登记 `REFRESH` 锚点，无内容（失败重试）才登记进入目标。策略函数
+  `shouldRegisterEnteringTarget` / `shouldRegisterRefreshAnchor` 固化该顺序。
+- **测试**：`ThreadTreeFetchUnit.test.ets` 新增 `threadTreeRefreshAnchor` 8 个用例（自动恢复来源、
+  就绪自动激活门禁、标签区分、覆盖优先级、刷新有内容只登记锚点、已有目标保留、无内容回退进入目标、
+  首次进入只登记进入目标），在 `List.test.ets` 既有注册下执行。
+- **文档**：§3.6.1/§3.6.3/§3.6.5/§3.11/§4.11 E3/§10.2 已同步刷新锚点语义。

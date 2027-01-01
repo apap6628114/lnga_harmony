@@ -50,8 +50,8 @@ export function decideTargetState(inAllPosts: boolean, inTreeModel: boolean,
 /**
  * 新登记的目标能否覆盖当前目标。
  *
- * 规则：路由/用户点击总是覆盖（后者代表用户当下的意图）；恢复进度只在没有目标时生效，
- * 否则「上次读到哪」会把用户刚点的引用跳转顶掉。
+ * 规则：路由/用户点击总是覆盖（后者代表用户当下的意图）；恢复进度与刷新锚点只在
+ * 没有目标时生效，否则「上次读到哪 / 刷新前在哪」会把用户刚点的引用跳转顶掉。
  *
  * @param incoming - 新目标来源（`LocateSource`）
  * @param current - 当前目标来源（空串表示没有目标）
@@ -61,7 +61,78 @@ export function canOverrideTarget(incoming: string, current: string): boolean {
   if (current.length === 0) {
     return true
   }
-  return incoming !== LocateSource.RESUME
+  return incoming !== LocateSource.RESUME && incoming !== LocateSource.REFRESH
+}
+
+/**
+ * 该来源是否属于「静默自动恢复」目标（不弹 Toast 或自动跳转由调用方承担）。
+ *
+ * `RESUME` 仅在开启「自动恢复阅读位置」时自动恢复；`REFRESH` 始终静默恢复原中心行，
+ * 不受该开关影响（刷新不是重新进入，不能因为没开自动恢复就弹「上次阅读位置」）。
+ *
+ * @param source - 目标来源（`LocateSource`）
+ * @param autoResumeEnabled - 是否开启「自动恢复阅读位置」
+ * @returns 是否应自动恢复
+ */
+export function isAutoRestoredSource(source: string, autoResumeEnabled: boolean): boolean {
+  if (source === LocateSource.RESUME) {
+    return autoResumeEnabled
+  }
+  return source === LocateSource.REFRESH
+}
+
+/**
+ * 目标就绪时是否应直接自动恢复而不弹 Toast。
+ *
+ * 被只看楼主过滤的目标不可自动恢复（交给调用方走既有「查看全部」流程）；`REFRESH`
+ * 目标不提供任何「前往查看」入口，也不会自动顶对齐，恢复后不打扰。
+ *
+ * @param source - 目标来源（`LocateSource`）
+ * @param autoResumeEnabled - 是否开启「自动恢复阅读位置」
+ * @param filtered - 目标是否被只看楼主过滤
+ * @returns 是否自动恢复
+ */
+export function shouldAutoActivateTarget(source: string, autoResumeEnabled: boolean,
+  filtered: boolean): boolean {
+  if (filtered) {
+    return false
+  }
+  return isAutoRestoredSource(source, autoResumeEnabled)
+}
+
+/**
+ * `loadTree` 开始时是否应登记进入目标（路由 pid / 阅读进度）。
+ *
+ * 首次进入总是登记；刷新/重试时只有在刷新前没有可定位内容且没有已有目标时才登记，
+ * 否则「重放进入目标」会抢占刷新锚点（有内容时）或覆盖用户/路由目标（已有目标时）。
+ *
+ * @param keepSubject - 是否为刷新/重试（保留标题）
+ * @param hasPendingTarget - 当前是否已有待定位目标
+ * @param hasContentAnchor - 刷新前是否已有可定位的中心行（`currentCenterPid() >= 0`）
+ * @returns 是否登记进入目标
+ */
+export function shouldRegisterEnteringTarget(keepSubject: boolean, hasPendingTarget: boolean,
+  hasContentAnchor: boolean): boolean {
+  if (!keepSubject) {
+    return true
+  }
+  return !hasPendingTarget && !hasContentAnchor
+}
+
+/**
+ * 整帖刷新时是否应把刷新前中心行登记为独立的 `REFRESH` 锚点。
+ *
+ * 仅当刷新前已有可定位内容且没有已有待定位目标时成立；已有目标保留，无内容
+ * （如首屏失败后的错误重试）交由进入目标流程（路由/阅读进度）处理。
+ *
+ * @param keepSubject - 是否为刷新/重试（保留标题）
+ * @param hasPendingTarget - 当前是否已有待定位目标
+ * @param hasContentAnchor - 刷新前是否已有可定位的中心行（`currentCenterPid() >= 0`）
+ * @returns 是否登记 `REFRESH` 刷新锚点
+ */
+export function shouldRegisterRefreshAnchor(keepSubject: boolean, hasPendingTarget: boolean,
+  hasContentAnchor: boolean): boolean {
+  return keepSubject && !hasPendingTarget && hasContentAnchor
 }
 
 /**
@@ -254,6 +325,9 @@ export function formatMissingText(label: string, committedPages: number, totalPa
 export function formatTargetLabel(source: string, lou: number): string {
   if (source === LocateSource.RESUME) {
     return '上次阅读位置'
+  }
+  if (source === LocateSource.REFRESH) {
+    return '刷新前位置'
   }
   if (lou >= 0) {
     return '第 ' + String(lou) + ' 楼'

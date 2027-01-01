@@ -2,6 +2,27 @@ import { AppColors } from '../constants/Constants'
 
 const PULL_LIMIT: number = 80
 
+/** 方向锁定的最小位移（vp）：与 PanGesture distance 分开，手指移动达到该值后锁定单一方向。 */
+const DIRECTION_LOCK_DISTANCE: number = 10
+
+/** 横向滑动判定比例：|dx| 至少为 |dy| 的该倍数才视为横向，否则归入纵向。 */
+const HORIZONTAL_SWIPE_RATIO: number = 1.4
+
+/**
+ * 判断一次拖动是否应按横向滑动/翻页处理。
+ *
+ * 手势方向锁定（`ReadingGesture`）与滑页位移更新（`ThreadPanel.updateSlide`）必须共用
+ * 这一个比例：两者阈值不一致时，斜向滑动会同时被纵向锁定排除、又被翻页阈值拒绝，
+ * 表现为两个方向都不响应。
+ *
+ * @param dx - 横向位移
+ * @param dy - 纵向位移
+ * @returns 是否按横向处理
+ */
+export function isHorizontalSwipeDrag(dx: number, dy: number): boolean {
+  return Math.abs(dx) >= Math.abs(dy) * HORIZONTAL_SWIPE_RATIO
+}
+
 /** 仅在按下时采样边界。方向锁定后，不把惯性滚动、横拖或多指操作当成刷新。 */
 export class ReadingGesture {
   private x: number = 0
@@ -47,8 +68,8 @@ export class ReadingGesture {
     }
     const dx = p.windowX - this.x
     const dy = p.windowY - this.y
-    if (!this.vertical && !this.horizontal && Math.max(Math.abs(dx), Math.abs(dy)) >= 10) {
-      this.horizontal = Math.abs(dx) > Math.abs(dy)
+    if (!this.vertical && !this.horizontal && Math.max(Math.abs(dx), Math.abs(dy)) >= DIRECTION_LOCK_DISTANCE) {
+      this.horizontal = isHorizontalSwipeDrag(dx, dy)
       this.vertical = !this.horizontal
       this.top = this.top && dy > 0
       this.bottom = this.bottom && dy < 0

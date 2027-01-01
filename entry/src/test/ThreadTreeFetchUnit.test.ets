@@ -11,6 +11,15 @@ import {
   isEmptyWholePage,
   THREAD_NO_FLOOR_ERROR
 } from '../main/ets/service/api/ThreadApi'
+import { LocateSource } from '../main/ets/model/ThreadTreeLocate'
+import {
+  canOverrideTarget,
+  formatTargetLabel,
+  isAutoRestoredSource,
+  shouldAutoActivateTarget,
+  shouldRegisterEnteringTarget,
+  shouldRegisterRefreshAnchor
+} from '../main/ets/common/utils/ThreadTreeLocatePolicy'
 
 /**
  * 构造一页请求结果。
@@ -205,6 +214,83 @@ export default function threadTreeFetchUnitTest(): void {
       expect(result.loadedPages).assertEqual(0)
       expect(result.cancelled).assertFalse()
       expect(result.ok).assertFalse()
+    })
+  })
+
+  describe('threadTreeRefreshAnchor', (): void => {
+    it('refreshAnchorAutoRestoresRegardlessOfAutoResumeSetting', 0, (): void => {
+      /**
+       * 刷新锚点与 RESUME 拆开：刷新始终静默恢复原中心位置，不受「自动恢复阅读位置」
+       * 开关影响；真正入口 RESUME 才依赖自动恢复开关。
+       */
+      expect(isAutoRestoredSource(LocateSource.REFRESH, false)).assertTrue()
+      expect(isAutoRestoredSource(LocateSource.REFRESH, true)).assertTrue()
+      expect(isAutoRestoredSource(LocateSource.RESUME, false)).assertFalse()
+      expect(isAutoRestoredSource(LocateSource.RESUME, true)).assertTrue()
+      expect(isAutoRestoredSource(LocateSource.ROUTE, true)).assertFalse()
+      expect(isAutoRestoredSource(LocateSource.USER, true)).assertFalse()
+    })
+
+    it('refreshAnchorAutoActivatesOnlyWhenReadyAndNotFiltered', 0, (): void => {
+      /** 刷新锚点就绪即自动恢复，但被过滤时不自动激活；路由/用户目标永远走 Toast。 */
+      expect(shouldAutoActivateTarget(LocateSource.REFRESH, false, false)).assertTrue()
+      expect(shouldAutoActivateTarget(LocateSource.REFRESH, true, false)).assertTrue()
+      expect(shouldAutoActivateTarget(LocateSource.REFRESH, true, true)).assertFalse()
+      expect(shouldAutoActivateTarget(LocateSource.RESUME, false, false)).assertFalse()
+      expect(shouldAutoActivateTarget(LocateSource.RESUME, true, false)).assertTrue()
+      expect(shouldAutoActivateTarget(LocateSource.RESUME, true, true)).assertFalse()
+      expect(shouldAutoActivateTarget(LocateSource.ROUTE, true, false)).assertFalse()
+      expect(shouldAutoActivateTarget(LocateSource.USER, true, false)).assertFalse()
+    })
+
+    it('refreshAnchorLabelIsDistinctFromResumeLabel', 0, (): void => {
+      /** 刷新锚点不显示「上次阅读位置」，与 RESUME 的展示标签完全分离。 */
+      expect(formatTargetLabel(LocateSource.REFRESH, -1)).assertEqual('刷新前位置')
+      expect(formatTargetLabel(LocateSource.REFRESH, 812)).assertEqual('刷新前位置')
+      expect(formatTargetLabel(LocateSource.RESUME, -1)).assertEqual('上次阅读位置')
+      expect(formatTargetLabel(LocateSource.ROUTE, 812)).assertEqual('第 812 楼')
+    })
+
+    it('refreshAnchorNeverOverridesExistingTarget', 0, (): void => {
+      /** 刷新锚点是低优先级目标：不覆盖已有恢复/路由/用户目标，活动目标可覆盖刷新锚点。 */
+      expect(canOverrideTarget(LocateSource.REFRESH, '')).assertTrue()
+      expect(canOverrideTarget(LocateSource.REFRESH, LocateSource.RESUME)).assertFalse()
+      expect(canOverrideTarget(LocateSource.REFRESH, LocateSource.REFRESH)).assertFalse()
+      expect(canOverrideTarget(LocateSource.REFRESH, LocateSource.ROUTE)).assertFalse()
+      expect(canOverrideTarget(LocateSource.REFRESH, LocateSource.USER)).assertFalse()
+      expect(canOverrideTarget(LocateSource.ROUTE, LocateSource.REFRESH)).assertTrue()
+      expect(canOverrideTarget(LocateSource.USER, LocateSource.REFRESH)).assertTrue()
+    })
+
+    it('refreshWithContentRegistersAnchorInsteadOfEnteringTarget', 0, (): void => {
+      /**
+       * 刷新前已有内容且无目标时：不得重放 ROUTE/RESUME 进入目标（否则会占据
+       * pendingTarget 导致刷新锚点不登记），只登记 REFRESH 锚点。
+       */
+      expect(shouldRegisterEnteringTarget(true, false, true)).assertFalse()
+      expect(shouldRegisterRefreshAnchor(true, false, true)).assertTrue()
+    })
+
+    it('refreshPreservesExistingTargetWithoutRegisteringAnchor', 0, (): void => {
+      /** 刷新时已有待定位目标：既不重放进入目标，也不登记刷新锚点覆盖它。 */
+      expect(shouldRegisterEnteringTarget(true, true, true)).assertFalse()
+      expect(shouldRegisterRefreshAnchor(true, true, true)).assertFalse()
+      expect(shouldRegisterEnteringTarget(true, true, false)).assertFalse()
+      expect(shouldRegisterRefreshAnchor(true, true, false)).assertFalse()
+    })
+
+    it('refreshWithoutContentFallsBackToEnteringTarget', 0, (): void => {
+      /** 刷新前无可定位内容（如首屏失败后的错误重试）：不登记刷新锚点，改登记进入目标。 */
+      expect(shouldRegisterEnteringTarget(true, false, false)).assertTrue()
+      expect(shouldRegisterRefreshAnchor(true, false, false)).assertFalse()
+    })
+
+    it('firstOpenAlwaysRegistersEnteringTargetOnly', 0, (): void => {
+      /** 首次进入（非刷新）总是登记进入目标，不登记刷新锚点。 */
+      expect(shouldRegisterEnteringTarget(false, false, false)).assertTrue()
+      expect(shouldRegisterEnteringTarget(false, true, true)).assertTrue()
+      expect(shouldRegisterRefreshAnchor(false, false, true)).assertFalse()
+      expect(shouldRegisterRefreshAnchor(false, false, false)).assertFalse()
     })
   })
 }

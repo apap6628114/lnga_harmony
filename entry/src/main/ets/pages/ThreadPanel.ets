@@ -1,5 +1,5 @@
 import { curves } from '@kit.ArkUI'
-import { alignReadingAnchor, ReadingGesture, PullHint } from '../common/components/ReadingGesture'
+import { alignReadingAnchor, isHorizontalSwipeDrag, ReadingGesture, PullHint } from '../common/components/ReadingGesture'
 import { LengthMetrics, CustomContentDialog } from '@kit.ArkUI'
 import { common, Context } from '@kit.AbilityKit'
 import { taskpool } from '@kit.ArkTS'
@@ -77,7 +77,13 @@ import {
 } from '../common/utils/ThreadPostUtils'
 import { buildThreadMenuItems, ThreadMenuHost } from '../common/components/thread-menu/ThreadMenuItems'
 import { saveThreadWithToast, submitThreadTrack } from '../common/utils/ThreadPageActions'
-import { ThreadPaginationManager, MergePageResult } from '../common/managers/ThreadPaginationManager'
+import {
+  MergePageResult,
+  resolveRefreshPlan,
+  ThreadPaginationManager,
+  ThreadRefreshPlan,
+  ThreadRefreshTrigger
+} from '../common/managers/ThreadPaginationManager'
 import type { ThreadInfo } from '../model/Thread'
 import { Logger, DOMAIN_UI, formatError } from '../common/utils/Logger'
 import { getActiveAiValidationMessage } from '../service/ai/ActiveAiService'
@@ -155,7 +161,16 @@ class ThreadPane {
   space: number = 0
   blur: number = 0
   mounted: boolean = false
-  // 末页刷新可能在同一列表追加下一页，保留原楼层与页码的对应关系。
+  /** 首次挂载时是否有历史锚点待恢复（无论是否活动页都要恢复）。 */
+  pendingRestore: boolean = false
+  /** 是否已为挂载恢复安排下一帧任务，避免重复排程。 */
+  restoreScheduled: boolean = false
+  /** 是否已发出恢复滚动命令（此前到达的默认 onScrollIndex 不得覆盖锚点）。 */
+  restoreScrollIssued: boolean = false
+  /** 恢复滚动命令发出后是否已收到真实 onScrollIndex 更新。 */
+  restoreScrollObserved: boolean = false
+  /* 滑页 pane 离开时保存的楼层-页码映射，用于切回驻留页时恢复窗口对应关系
+     （滑页一页一 List，正常只含当前页）。 */
   pages: number[] = []
   id: number
   page: number
@@ -172,6 +187,8 @@ class ThreadPane {
 interface FloorPosition {
   pid: number
   offset: number
+  /** 离开该页时的自动恢复短尾补白（`contentEndOffset`），恢复时一并带回。 */
+  space: number
 }
 
 /**
@@ -187,14 +204,16 @@ export struct ThreadPanel {
   @State private barHidden: boolean = false
   @State private pullProgress: number = 0
   @State private busyEdge: number = 0
+  /** 刷新请求代际：REPLACE / 切帖 / 离页递增，旧刷新在 finally 中据此放弃清理。 */
+  private refreshToken: number = 0
 
   private handleListTouch(event: TouchEvent): void {
     const down = event.type === TouchType.Down
     if (down) this.resumeTicket++
     const eligible = down && !this.settling && !this.isLoading && !this.busyEdge && !this.isSavedSource() && !this.singlePostFallback &&
-      !this.refreshingReplies && !this.listNavigationPending && !this.prependAnchorPending
+      !this.refreshingReplies && !this.listNavigationPending && !this.prependAnchorPending && !this.isActivePaneRestoring()
     const top = eligible && this.scroller.currentOffset().yOffset <=
-      1 - TitleScrollEffect.getContentStartOffset(this.statusBarHeight) && this.displayPage === this.mgr.totalPages
+      1 - TitleScrollEffect.getContentStartOffset(this.statusBarHeight)
     const bottom = eligible && this.scroller.isAtEnd() && this.mgr.loadedPageEnd === this.mgr.totalPages
     const action = this.drag.touch(event, this.mgr.getGeneration(), top, bottom,
       (hidden: boolean): void => {
@@ -208,9 +227,123 @@ export struct ThreadPanel {
       })
     }
     if (action && !this.busyEdge) {
-      this.busyEdge = action
-      this.refreshReplies(this.mgr.totalPages).finally((): void => { this.busyEdge = 0 })
+      const trigger: number = action > 0 ? ThreadRefreshTrigger.TOP : ThreadRefreshTrigger.BOTTOM
+      this.startRefresh(trigger, action)
     }
+  }
+
+  /**
+   * 当前是否处于无缝连续窗口模式（非传统翻页/滑页）。
+   *
+   * 只有无缝模式允许把服务端新增的后续页追加进当前连续窗口；传统翻页与滑页
+   * 一页一 List，新增页必须由独立 pane 的 warm/prepare 承担。
+   *
+   * @returns 是否为无缝连续窗口模式
+   */
+  private isContinuousWindowMode(): boolean {
+    return appStore.settings.threadNavMode !== ThreadNavMode.PAGE
+  }
+
+  /**
+   * 当前活动 pane 是否仍在等待恢复锚点。
+   *
+   * @returns 恢复事务进行中时为 true
+   */
+  private isActivePaneRestoring(): boolean {
+    return this.panes.some((pane: ThreadPane): boolean => pane.id === this.activeId && pane.pendingRestore)
+  }
+
+  /**
+   * 作废在途刷新并立即释放刷新态。
+   *
+   * 用于新的会话（REPLACE / 切帖 / 离页）开始：旧刷新请求即使稍后返回，其 finally
+   * 也因 token 不匹配而不能清掉新会话的 `refreshingReplies` / `busyEdge`。
+   */
+  private invalidateRefresh(): void {
+    this.refreshToken++
+    this.refreshingReplies = false
+    this.busyEdge = 0
+  }
+
+  /**
+   * 帖子数量或窗口内容变化后清除自动恢复短尾补白，避免残留空白。
+   */
+  private clearResumeSpaceOnContentChange(): void {
+    if (this.resumeSpace !== 0) this.resumeSpace = 0
+    const active: ThreadPane | undefined = this.panes.find((pane: ThreadPane): boolean => pane.id === this.activeId)
+    if (active !== undefined && active.space !== 0) active.space = 0
+  }
+
+  /**
+   * 将管理器当前窗口同步回活动 pane 的帖子/页码映射（刷新与静默合并后保持两者一致）。
+   */
+  private syncActivePaneWindow(): void {
+    const active: ThreadPane | undefined = this.panes.find((pane: ThreadPane): boolean => pane.id === this.activeId)
+    if (active !== undefined) {
+      active.result.posts = this.mgr.posts
+      active.pages = this.mgr.pageOfIndex
+    }
+  }
+
+  /**
+   * 当前不能开始刷新的原因；空串表示可以刷新。
+   *
+   * @returns 阻断原因
+   */
+  private refreshBlockedReason(): string {
+    if (this.isSavedSource()) return '离线存档不支持刷新'
+    if (this.refreshingReplies) return '正在刷新，请稍候'
+    if (this.hasError) return '帖子加载失败，请先重试'
+    if (this.isLoading) return '帖子正在加载，请稍候'
+    if (this.singlePostFallback) return '当前为单帖视图，暂不支持刷新'
+    if (this.listNavigationPending || this.prependAnchorPending) return '正在定位楼层，请稍候'
+    if (!this.listMounted) return '列表尚未就绪，请稍候'
+    if (this.settling || this.slideX !== 0) return '正在翻页，请稍候'
+    if (this.isActivePaneRestoring()) return '正在恢复阅读位置，请稍候'
+    return ''
+  }
+
+  /**
+   * 刷新按钮是否可用（用于视觉弱化；点击时仍会给出具体原因提示）。
+   *
+   * @returns 可刷新时为 true
+   */
+  private canRefreshNow(): boolean {
+    return this.refreshBlockedReason().length === 0
+  }
+
+  /**
+   * 启动一次刷新：解析刷新范围、分配刷新 token 并接管边缘提示。
+   *
+   * @param trigger - 触发来源（顶部下拉 / 底部下拉 / 刷新按钮）
+   * @param edge - 手势边缘（正数顶部、负数底部；按钮为 0）
+   */
+  private startRefresh(trigger: number, edge: number): void {
+    const blocked: string = this.refreshBlockedReason()
+    if (blocked.length > 0) {
+      if (edge === 0) appStore.showToast(blocked)
+      return
+    }
+    const plan: ThreadRefreshPlan = resolveRefreshPlan(trigger, this.mgr.loadedPageStart,
+      this.mgr.loadedPageEnd, this.displayPage, this.mgr.totalPages, this.isContinuousWindowMode())
+    if (plan.page <= 0) {
+      if (edge === 0) appStore.showToast('当前没有可刷新的页面')
+      return
+    }
+    const token: number = ++this.refreshToken
+    this.busyEdge = edge
+    this.refreshReplies(plan, token).finally((): void => {
+      if (token === this.refreshToken) {
+        this.busyEdge = 0
+      }
+    })
+  }
+
+  /**
+   * 底部刷新按钮入口：末页走末页刷新，非末页原地刷新当前可见页。
+   */
+  private handleRefreshButton(): void {
+    this.startRefresh(ThreadRefreshTrigger.BUTTON, 0)
   }
 
   @State holdingStatus: HoldingHandStatus = appStore.settings.holdingHand as HoldingHandStatus
@@ -531,6 +664,8 @@ export struct ThreadPanel {
   }
 
   aboutToDisappear(): void {
+    /* 先作废在途刷新：销毁后旧刷新 finally 不得再清状态或调度预热 */
+    this.invalidateRefresh()
     /* 离页时先收掉所有正文选区（文本选区可能属于任意楼层，且 API 26 默认不随外部触摸清除）；
        此时子组件仍在树上，控制器可安全清选区。 */
     dismissContentSelections()
@@ -569,6 +704,7 @@ export struct ThreadPanel {
       this.hasInitiallyLoaded = true
       return
     }
+    this.invalidateRefresh()
     /* 同一页面实例切到另一帖子前，收掉旧帖的文本选区与识图选区。 */
     dismissContentSelections()
     this.quoteDialogStack.closeAll()
@@ -643,7 +779,7 @@ export struct ThreadPanel {
    * 提取失败时楼层 tid 可能为 0，此时回退路由参数 this.threadTid 兜底。
    */
   private recordReadingProgress(): void {
-    if (!this.shouldRecordProgress() || this.listNavigationPending) return
+    if (!this.shouldRecordProgress() || this.listNavigationPending || this.isActivePaneRestoring()) return
     const postCount: number = this.mgr.posts.length
     if (postCount <= 0 || this.mgr.totalPages <= 0) return
     const anchor = appStore.settings.autoResumeReading ? this.lastScrollStart : this.lastScrollCenter
@@ -1267,6 +1403,8 @@ export struct ThreadPanel {
   private async preparePane(page: number, foreground: boolean): Promise<ThreadPane | undefined> {
     const existing = this.paneAt(page)
     if (existing) return existing
+    /* 防重：窗口已加载页不得再创建同页 pane（滑页模式应是一页一 List） */
+    if (this.mgr.isPageLoaded(page)) return undefined
     let request = this.pageRequests.get(page)
     if (!request) {
       request = this.fetchPostsPage(page, '', foreground ? 15000 : 10000,
@@ -1278,8 +1416,10 @@ export struct ThreadPanel {
       const ready = this.paneAt(page)
       if (ready) return ready
       if (!this.canSwipePage() || this.pageRequests.get(page) !== request || !this.listMounted ||
-        Math.abs(page - this.displayPage) !== 1 || !result.ok || result.pagination.page !== page) return undefined
+        Math.abs(page - this.displayPage) !== 1 || !result.ok || result.pagination.page !== page ||
+        this.mgr.isPageLoaded(page)) return undefined
       const pane = new ThreadPane(++this.paneSequence, page, result)
+      this.markPendingRestore(pane)
       this.panes = this.panes.concat([pane])
       return pane
     } catch (error) {
@@ -1289,24 +1429,91 @@ export struct ThreadPanel {
     }
   }
 
+  /** 为新创建的 pane 标记历史锚点恢复：首次挂载时无论是否为活动页都执行。 */
+  private markPendingRestore(pane: ThreadPane): void {
+    const anchor: FloorPosition | undefined = this.pagePositions.get(pane.page)
+    if (anchor === undefined) return
+    pane.pendingRestore = true
+    pane.restoreScrollIssued = false
+    pane.restoreScrollObserved = false
+    pane.space = anchor.space
+  }
+
   private warmSwipePages(page: number, generation: number): void {
     if (generation !== this.mgr.getGeneration() || !this.listMounted || this.refreshingReplies ||
       !this.canSwipePage()) return
     for (const next of [page + 1, page - 1]) {
-      if (next > 0 && next <= this.mgr.totalPages) this.preparePane(next, false)
+      /* 防重：不预加载窗口已加载页，也不为已有同页 pane 重复发请求 */
+      if (next > 0 && next <= this.mgr.totalPages && !this.mgr.isPageLoaded(next) && !this.paneAt(next)) {
+        this.preparePane(next, false)
+      }
     }
   }
 
-  /** 仅被回收后重新挂载的邻页需要恢复锚点。驻留页一直保有原生滚动位置。 */
-  private restoreNeighbor(pane: ThreadPane): void {
-    const anchor = this.pagePositions.get(pane.page)
-    if (!anchor) return
-    const index = pane.result.posts.findIndex((post: PostInfo): boolean => post.pid === anchor.pid)
-    if (index < 0) return
+  /**
+   * 恢复 pane 的历史锚点与短尾补白。
+   *
+   * 新创建的 pane 可能在同批状态里直接成为活动页（快速滑动时 `preparePane` 返回后
+   * 立刻 `swipePage`），`onAppear` 的 active 分支曾跳过恢复，导致 1→2→3→2→1
+   * 回退时丢失页内位置。恢复职责不再看 active，而由首次挂载时的 `pendingRestore` 驱动；
+   * 恢复完成前不更新 lastScroll*，也不允许进度记录覆盖旧锚点。
+   */
+  private restorePaneAnchor(pane: ThreadPane): void {
+    if (!pane.pendingRestore || pane.restoreScheduled) return
+    const anchor: FloorPosition | undefined = this.pagePositions.get(pane.page)
+    if (anchor === undefined) {
+      pane.pendingRestore = false
+      pane.restoreScrollIssued = false
+      pane.restoreScrollObserved = false
+      return
+    }
+    const index: number = pane.result.posts.findIndex((post: PostInfo): boolean => post.pid === anchor.pid)
+    if (index < 0) {
+      pane.pendingRestore = false
+      pane.restoreScrollIssued = false
+      pane.restoreScrollObserved = false
+      pane.space = 0
+      if (pane.id === this.activeId && this.resumeSpace !== 0) this.resumeSpace = 0
+      return
+    }
+    pane.restoreScheduled = true
     setTimeout((): void => {
-      if (!pane.mounted) return
+      pane.restoreScheduled = false
+      if (!pane.mounted || !pane.pendingRestore) return
       const offset = new LengthMetrics(NAV_BAR_H + this.statusBarHeight - anchor.offset)
+      pane.restoreScrollIssued = true
       pane.scroller.scrollToIndex(index, false, ScrollAlign.START, { extraOffset: offset })
+      setTimeout((): void => {
+        if (!pane.mounted || !pane.pendingRestore) return
+        pane.pendingRestore = false
+        pane.restoreScrollIssued = false
+        if (pane.restoreScrollObserved) {
+          if (pane.id === this.activeId) {
+            this.lastScrollStart = pane.start
+            this.lastScrollCenter = pane.center
+            this.lastScrollEnd = pane.end
+          }
+        } else {
+          pane.start = index
+          pane.center = index
+          pane.end = index
+          if (pane.id === this.activeId) {
+            this.lastScrollStart = index
+            this.lastScrollCenter = index
+            this.lastScrollEnd = index
+          }
+        }
+        if (pane.id === this.activeId) {
+          this.displayPage = pane.page
+          /* 恢复出锚点 index 后才允许记录进度，避免默认 start=0 被写回。 */
+          this.scheduleProgressRecord()
+          this.scheduleReconcile(this.mgr.getGeneration())
+        }
+        pane.restoreScrollObserved = false
+        logger.info(
+          'pane-anchor restore tid=%{public}s page=%{public}d pid=%{public}d index=%{public}d space=%{public}d',
+          this.threadTid, pane.page, anchor.pid, index, anchor.space)
+      }, 20)
     }, 0)
   }
 
@@ -1333,7 +1540,8 @@ export struct ThreadPanel {
       if (index >= 0) {
         try {
           this.pagePositions.set(this.displayPage, {
-            pid: this.mgr.posts[index].pid, offset: this.scroller.getItemRect(index).y
+            pid: this.mgr.posts[index].pid, offset: this.scroller.getItemRect(index).y,
+            space: this.resumeSpace
           })
         } catch (error) {
           this.pagePositions.delete(this.displayPage)
@@ -1352,9 +1560,11 @@ export struct ThreadPanel {
     }
     this.postsDataSource = next.source
     this.scroller = next.scroller
-    this.lastScrollStart = next.start
-    this.lastScrollCenter = next.center
-    this.lastScrollEnd = next.end
+    if (!next.pendingRestore) {
+      this.lastScrollStart = next.start
+      this.lastScrollCenter = next.center
+      this.lastScrollEnd = next.end
+    }
     this.resumeSpace = next.space
     this.titleScrollEffectProgress = next.blur
     this.lastReplacePage = page
@@ -1365,7 +1575,9 @@ export struct ThreadPanel {
     this.panes = this.panes.filter((item: ThreadPane): boolean => Math.abs(item.page - page) <= 1)
     this.applyPageInfo(next.result)
     this.recordPageOpen(next.result)
-    this.scheduleProgressRecord()
+    if (!next.pendingRestore) {
+      this.scheduleProgressRecord()
+    }
     setTimeout((): void => this.warmSwipePages(page, newGeneration), 80)
   }
 
@@ -1373,9 +1585,9 @@ export struct ThreadPanel {
     if (this.drag.vertical || this.drag.cancelled || this.settling || !this.listWidth ||
       this.slideGeneration !== this.mgr.getGeneration() ||
       this.isLoading || this.refreshingReplies || this.listNavigationPending || this.singlePostFallback ||
-      !this.canSwipePage()) return
+      this.isActivePaneRestoring() || !this.canSwipePage()) return
     const dx = event.offsetX
-    if (!this.slideX && Math.abs(dx) < Math.abs(event.offsetY) * 1.4) return
+    if (!this.slideX && !isHorizontalSwipeDrag(dx, event.offsetY)) return
     const next = this.displayPage - Math.sign(dx)
     const edge = next < 1 || next > this.mgr.totalPages
     if (!edge && dx && !this.slideX && !this.paneAt(next)) this.preparePane(next, true)
@@ -1406,49 +1618,96 @@ export struct ThreadPanel {
     }, (): void => { this.slideX = commit ? -direction * this.listWidth : 0 })
   }
 
-  private async refreshReplies(edgePage?: number): Promise<void> {
-    if (this.settling || this.slideX || this.refreshingReplies || this.isLoading || this.hasError || !this.listMounted ||
-      this.singlePostFallback || this.listNavigationPending || this.prependAnchorPending || this.isSavedSource()) return
-    const generation = this.mgr.getGeneration()
-    // 末页可能只有一条短回复，滑到底时视口中心仍在倒数第二页。
-    const firstPage = edgePage ?? (this.scroller.isAtEnd() ? this.mgr.loadedPageEnd : this.displayPage)
-    const atTail = firstPage === this.mgr.totalPages && firstPage === this.mgr.loadedPageEnd
-    let lastPage = firstPage
-    let addedCount = 0
+  /**
+   * 主动刷新（顶部下拉 / 底部下拉 / 刷新按钮共用）。
+   *
+   * 刷新范围由 {@link resolveRefreshPlan} 解析：
+   * - 顶部下拉刷新窗口起始页（原地内容，保留滚动位置，不跳末尾）；
+   * - 末页刷新（底部下拉 / 末页按钮）：无缝模式按服务端新增页继续逐页合并进连续窗口，
+   *   滑页与传统翻页模式只原地更新当前 pane 页并同步 totalPages，后续新页交给独立 pane
+   *   的 warm/prepare；
+   * - 非末页按钮刷新当前可见页，内容真正合并进数据源而不是只同步页数后丢弃。
+   *
+   * 所有提交前同时校验刷新 token 与分页代际；finally 仅在 token 仍为当前会话时清理状态，
+   * 旧请求不得清掉新会话的 refreshingReplies/busyEdge。
+   *
+   * @param plan - 刷新计划
+   * @param token - 本次刷新 token
+   */
+  private async refreshReplies(plan: ThreadRefreshPlan, token: number): Promise<void> {
+    const generation: number = this.mgr.getGeneration()
+    const firstPage: number = plan.page
+    let lastPage: number = firstPage
+    let addedCount: number = 0
+    const previousTotal: number = this.mgr.totalPages
+    const previousWindowEnd: number = this.mgr.loadedPageEnd
     this.panes = this.panes.filter((pane: ThreadPane): boolean => pane.id === this.activeId)
     this.pageRequests.clear()
     this.refreshingReplies = true
     try {
-      for (let page = firstPage; page <= lastPage; page++) {
-        const result = await this.fetchPostsPage(page, '', 15000, taskpool.Priority.HIGH, this.mgr.posts.slice())
-        if (!this.listMounted || generation !== this.mgr.getGeneration()) return
+      for (let page: number = firstPage; page <= lastPage; page++) {
+        const result: ThreadResult = await this.fetchPostsPage(
+          page, '', 15000, taskpool.Priority.HIGH, this.mgr.posts.slice())
+        if (!this.listMounted || token !== this.refreshToken || generation !== this.mgr.getGeneration()) return
         if (!result.ok || (result.pagination.page > 0 && result.pagination.page !== page)) {
           appStore.showToast('刷新失败，请重试')
           return
         }
-        if (page === firstPage) {
-          this.mgr.updatePageCount(result.pagination.totalPages)
-          if (!atTail) break
+        if (page === firstPage && plan.extendTail) {
           lastPage = Math.max(page, result.pagination.totalPages)
         }
-        const added = page === firstPage
-          ? this.mgr.refreshTail(result.posts, page, result.pagination.totalPages)
-          : this.mgr.appendPosts(result.posts, page, result.pagination.totalPages)
-        if (added.length > 0) {
-          this.resumeSpace = 0
-          this.postsDataSource.appendAll(added)
-          addedCount += added.length
+        const mergeResult: MergePageResult = this.mgr.mergePage(
+          result.posts, page, result.pagination.totalPages)
+        for (let i: number = 0; i < mergeResult.updatedIndices.length; i++) {
+          const index: number = mergeResult.updatedIndices[i]
+          this.postsDataSource.updateAt(index, this.mgr.posts[index])
+        }
+        if (mergeResult.appendedPosts.length > 0) {
+          this.postsDataSource.appendAll(mergeResult.appendedPosts)
+          addedCount += mergeResult.appendedPosts.length
+        }
+        if (mergeResult.appendedPosts.length > 0 || this.mgr.loadedPageEnd !== previousWindowEnd) {
+          this.clearResumeSpaceOnContentChange()
         }
       }
-      appStore.showToast(atTail ? (addedCount > 0 ? '新增 ' + addedCount + ' 条回复' : '暂无新回复')
-        : '共 ' + this.mgr.totalPages + ' 页')
+      if (token !== this.refreshToken || generation !== this.mgr.getGeneration()) return
+      this.syncActivePaneWindow()
+      this.showRefreshResultToast(plan, addedCount, this.mgr.totalPages !== previousTotal)
     } catch (error) {
-      if (generation === this.mgr.getGeneration()) appStore.showToast('刷新失败，请重试')
+      if (token === this.refreshToken && generation === this.mgr.getGeneration()) {
+        appStore.showToast('刷新失败，请重试')
+      }
     } finally {
-      this.refreshingReplies = false
-      this.warmSwipePages(this.displayPage, generation)
-      this.scheduleReconcile(this.mgr.getGeneration())
+      if (token === this.refreshToken) {
+        this.refreshingReplies = false
+        this.warmSwipePages(this.displayPage, generation)
+        this.scheduleReconcile(this.mgr.getGeneration())
+      }
     }
+  }
+
+  /**
+   * 刷新完成后的结果提示。
+   *
+   * @param plan - 刷新计划
+   * @param addedCount - 合并进窗口的新增帖子数
+   * @param pageCountChanged - 服务端总页数是否变化
+   */
+  private showRefreshResultToast(plan: ThreadRefreshPlan, addedCount: number,
+    pageCountChanged: boolean): void {
+    if (addedCount > 0) {
+      appStore.showToast('新增 ' + addedCount + ' 条回复')
+      return
+    }
+    if (plan.extendTail) {
+      appStore.showToast(pageCountChanged ? '共 ' + this.mgr.totalPages + ' 页' : '暂无新回复')
+      return
+    }
+    if (pageCountChanged) {
+      appStore.showToast('已刷新 · 共 ' + this.mgr.totalPages + ' 页')
+      return
+    }
+    appStore.showToast('已刷新')
   }
 
   /**
@@ -1603,6 +1862,7 @@ export struct ThreadPanel {
    */
   private async loadPosts(targetPage: number, mode: ThreadLoadMode): Promise<void> {
     if (mode === ThreadLoadMode.REPLACE) {
+      this.invalidateRefresh()
       this.opening++
       this.resumeSpace = 0
       this.settling = false
@@ -1723,6 +1983,9 @@ export struct ThreadPanel {
           if (added.length > 0) {
             this.postsDataSource.appendAll(added)
           }
+          if (added.length > 0 || windowAdvanced) {
+            this.clearResumeSpaceOnContentChange()
+          }
         } else {
           const previousStart: number = this.mgr.loadedPageStart
           const anchorPrepared: boolean = this.preparePrependAnchor(resolvedPage)
@@ -1737,6 +2000,9 @@ export struct ThreadPanel {
             }
           } else if (anchorPrepared) {
             this.cancelPrependAnchor('no-inserted-posts')
+          }
+          if (added.length > 0 || windowAdvanced) {
+            this.clearResumeSpaceOnContentChange()
           }
         }
         logger.info(
@@ -1928,6 +2194,9 @@ export struct ThreadPanel {
         this.postsDataSource.appendAll(added)
       }
       this.isLoadingMore = false
+      if (added.length > 0 || this.mgr.loadedPageEnd !== previousEnd) {
+        this.clearResumeSpaceOnContentChange()
+      }
       this.triggerPrefetches()
       if (this.mgr.loadedPageEnd !== previousEnd) {
         this.scheduleReconcile(generation)
@@ -1968,6 +2237,9 @@ export struct ThreadPanel {
         this.cancelPrependAnchor('no-inserted-posts')
       }
       this.isLoadingPrevious = false
+      if (added.length > 0 || this.mgr.loadedPageStart !== previousStart) {
+        this.clearResumeSpaceOnContentChange()
+      }
       this.triggerPrefetches()
       if (this.mgr.loadedPageStart !== previousStart) {
         this.scheduleReconcile(generation)
@@ -2000,6 +2272,9 @@ export struct ThreadPanel {
     const targetPost: PostInfo | null = replyManager.targetPost
     // 定位目标：贴条定位到被贴楼层（postComment 响应不返回新 pid），回复定位到新楼层
     const navPid: string = isComment ? String(targetPost?.pid ?? '') : result.pid
+    /* 每次新回复都从干净的「前往查看」兜底链开始：清掉上一次回复记录的 pid，
+       避免本次静默刷新未追加（例如滑页模式新回复落在后续新页）时误用旧楼层。 */
+    this.lastRepliedPid = ''
     if ((navPid.length > 0 && navPid !== '0') || !isComment) {
       // 回复（非贴条）即使响应未携带 pid，「前往查看」也能经静默刷新结果兜底定位
       appStore.showToastAction(isComment ? '贴条成功' : '回复成功', '前往查看', () => {
@@ -2119,6 +2394,7 @@ export struct ThreadPanel {
     const generation: number = this.mgr.getGeneration()
     let page: number = refreshPage
     let attempts: number = 0
+    const previousWindowEnd: number = this.mgr.loadedPageEnd
     try {
       while (attempts < 3) {
         attempts++
@@ -2184,6 +2460,9 @@ export struct ThreadPanel {
           this.threadTid, resolvedPage, this.mgr.totalPages, mergeResult.updatedIndices.length,
           mergeResult.appendedPosts.length, generation
         )
+        if (mergeResult.appendedPosts.length > 0 || this.mgr.loadedPageEnd !== previousWindowEnd) {
+          this.clearResumeSpaceOnContentChange()
+        }
         if (this.mgr.totalPages <= page) {
           break
         }
@@ -2191,6 +2470,11 @@ export struct ThreadPanel {
         // 服务端末页（§5.1「贴条/编辑刷新目标楼层所在页」——目标楼层位置不随新回复
         // 变化，继续请求 E+1/E+2 只会把无关楼层整页追加进窗口，造成无谓加载与位移）。
         if (type === ReplyType.COMMENT || type === ReplyType.EDIT) {
+          break
+        }
+        /* 滑页/传统翻页模式一页一 List：不得把新增后续页追加进当前活动 pane，
+           只更新 totalPages，后续新页交给独立 pane 的 warm/prepare。 */
+        if (!this.isContinuousWindowMode()) {
           break
         }
         // 服务端已翻页（仅回复场景）：逐页推进到下一相邻页继续合并（mergePage 只接受
@@ -2212,8 +2496,15 @@ export struct ThreadPanel {
       return
     }
     // 窗口边界可能推进，恢复边缘协调与预取
+    if (generation !== this.mgr.getGeneration()) {
+      return
+    }
+    this.syncActivePaneWindow()
     this.triggerPrefetches()
     this.scheduleReconcile(generation)
+    if (this.canSwipePage()) {
+      this.warmSwipePages(this.displayPage, generation)
+    }
   }
 
   /**
@@ -2853,7 +3144,10 @@ export struct ThreadPanel {
     .contentEndOffset(pane.id === this.activeId ? this.resumeSpace : pane.space)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     .onTouch((event: TouchEvent): void => this.handleListTouch(event))
-    .priorityGesture(
+    /* 使用普通 gesture（默认子级优先）：正文代码块 / 宽表的内层横向 Scroll 先识别，
+       避免 priorityGesture 抢占内层横向滚动。父级 List 自身纵向滚动与横向翻页手势
+       仍由方向仲裁决定，滑页方向/距离/边缘回弹与点击行为保持不变。 */
+    .gesture(
       PanGesture({ fingers: 1, direction: this.canSwipePage() ? PanDirection.Horizontal : PanDirection.None, distance: 14 })
         .onActionStart((event: GestureEvent): void => {
           if (this.settling) return
@@ -2905,8 +3199,12 @@ export struct ThreadPanel {
     })
     .onAppear((): void => {
       pane.mounted = true
+      /* 首次挂载无论是否 active 都按历史锚点恢复：快速滑动时新 pane 可能同批变成 active，
+         active 分支曾跳过恢复，导致回退页丢失页内位置。 */
+      if (pane.pendingRestore) {
+        this.restorePaneAnchor(pane)
+      }
       if (pane.id !== this.activeId) {
-        this.restoreNeighbor(pane)
         return
       }
       this.listMounted = true
@@ -2933,36 +3231,40 @@ export struct ThreadPanel {
     })
     .onScrollIndex((start: number, end: number, center: number): void => {
       if (pane.id !== this.activeId) {
+        if (pane.pendingRestore && pane.restoreScrollIssued) {
+          pane.restoreScrollObserved = true
+        }
         pane.start = start
         pane.center = center
         pane.end = end
         return
       }
-      if (this.prependAnchorPending || this.listNavigationPending) {
+      if (this.prependAnchorPending || this.listNavigationPending ||
+        (pane.pendingRestore && !pane.restoreScrollIssued)) {
         if (logger.isVerbose()) {
           logger.verbose(
             'scroll-index ignored tid=%{public}s gen=%{public}d start=%{public}d ' +
-              'end=%{public}d center=%{public}d navPending=%{public}s anchorPending=%{public}s',
+              'end=%{public}d center=%{public}d navPending=%{public}s anchorPending=%{public}s restoring=%{public}s',
             this.threadTid, this.mgr.getGeneration(), start, end, center,
-            String(this.listNavigationPending), String(this.prependAnchorPending)
+            String(this.listNavigationPending), String(this.prependAnchorPending), String(pane.pendingRestore)
           )
         }
         // 定位/前插事务期间不更新可见索引、不协调边缘加载、不记录阅读进度，
         // 与 reconcile 的暂停语义保持一致（THREAD_DESIGN §5.2）
         return
       }
+      if (pane.pendingRestore) {
+        pane.restoreScrollObserved = true
+      }
       this.lastScrollStart = start
       this.lastScrollCenter = center
       this.lastScrollEnd = end
+      pane.start = start
+      pane.center = center
+      pane.end = end
       this.displayPage = this.mgr.getDisplayPage(center)
-      if (this.canSwipePage() && pane.page !== this.displayPage &&
-        this.mgr.loadedPageStart !== this.mgr.loadedPageEnd) {
-        // 刷新追加的新页进入视口时，让驻留窗口跟着当前页移动，避免两个列表重叠。
-        pane.page = this.displayPage
-        this.panes = this.panes.filter((item: ThreadPane): boolean =>
-          item.id === this.activeId || Math.abs(item.page - this.displayPage) === 1)
-        this.warmSwipePages(this.displayPage, this.mgr.getGeneration())
-      }
+      /* 滑页模式一页一 List：管理器窗口始终只含当前 pane 页，刷新与静默合并都不得
+         追加后续页，因此这里不再根据 displayPage 改写 pane.page 或重建驻留 pane。 */
       if (logger.isVerbose()) {
         logger.verbose(
           'scroll-index tid=%{public}s gen=%{public}d start=%{public}d end=%{public}d center=%{public}d ' +
@@ -3477,12 +3779,12 @@ export struct ThreadPanel {
         HdsMaterialHost({
           barWidth: HDS_BAR_SIZE,
           barHeight: HDS_BAR_SIZE,
-          onTap: () => { this.refreshReplies() }
+          onTap: () => { this.handleRefreshButton() }
         }) {
           Stack() {
             Image($r('app.media.icon_refresh')).width(20).height(20)
               .fillColor(UIMaterialManager.adaptiveForeground).draggable(false)
-              .opacity(this.refreshingReplies ? 0.45 : 1)
+              .opacity(this.canRefreshNow() ? 1 : 0.45)
           }.width('100%').height('100%').alignContent(Alignment.Center)
           .accessibilityText('刷新回复')
         }

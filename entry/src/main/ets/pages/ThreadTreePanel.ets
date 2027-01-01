@@ -98,7 +98,11 @@ import {
   formatLoadingText,
   formatTargetLabel,
   formatWaitTargetText,
+  isAutoRestoredSource,
   resolveBannerMode,
+  shouldAutoActivateTarget,
+  shouldRegisterEnteringTarget,
+  shouldRegisterRefreshAnchor,
   shouldShowBanner
 } from '../common/utils/ThreadTreeLocatePolicy'
 import {
@@ -296,7 +300,10 @@ export struct ThreadTreePanel {
     if (down) this.resumeTicket++
     this.drag.touch(event, this.fetchGeneration, false, false,
       (hidden: boolean): void => {
-        if (this.autoResumeEnabled() && this.pendingTarget?.source === LocateSource.RESUME) this.clearPendingTarget(LocateState.NONE)
+        if (this.pendingTarget !== null &&
+          isAutoRestoredSource(this.pendingTarget.source, this.autoResumeEnabled())) {
+          this.clearPendingTarget(LocateState.NONE)
+        }
         if (this.barHidden !== hidden) this.barHidden = hidden
       })
   }
@@ -715,11 +722,19 @@ export struct ThreadTreePanel {
       this.errorMsg = '缺少帖子 ID'
       return
     }
-    this.registerEnteringTarget(generation)
-    // 刷新场景：记住当前中心楼层，作为「刷新前的位置」目标（不覆盖已有目标）
+    /* 刷新锚点与进入目标互斥，避免刷新时重放路由/阅读进度把 REFRESH 锚点挤掉：
+       - 首次进入：总是登记进入目标；
+       - 刷新且已有待定位目标：保留原目标，不重放也不登记锚点；
+       - 刷新且无目标、刷新前有内容：只登记独立的 REFRESH 锚点（不触发自动顶对齐/上次阅读位置提示）；
+       - 刷新且无目标、刷新前无内容（如首屏失败后的错误重试）：登记进入目标。 */
     const refreshAnchorPid: number = keepSubject ? this.currentCenterPid() : -1
-    if (refreshAnchorPid >= 0) {
-      this.registerTarget(refreshAnchorPid, -1, -1, LocateSource.RESUME, true)
+    const hasContentAnchor: boolean = refreshAnchorPid >= 0
+    const hasPendingTarget: boolean = this.pendingTarget !== null
+    if (shouldRegisterEnteringTarget(keepSubject, hasPendingTarget, hasContentAnchor)) {
+      this.registerEnteringTarget(generation)
+    }
+    if (shouldRegisterRefreshAnchor(keepSubject, hasPendingTarget, hasContentAnchor)) {
+      this.registerTarget(refreshAnchorPid, -1, -1, LocateSource.REFRESH, true)
     }
     const fetchTid: string = this.threadTid
     this.errorMsg = ''
@@ -1498,6 +1513,12 @@ export struct ThreadTreePanel {
     if (target === null) {
       return
     }
+    /* 刷新锚点不提供「前往查看」，也不弹「上次阅读位置」：被过滤时静默放弃，
+       就绪后走下方静默恢复分支（恢复原中心行）。 */
+    if (target.source === LocateSource.REFRESH && filtered) {
+      this.clearPendingTarget(LocateState.NONE)
+      return
+    }
     // 用户正在拖拽/惯性滚动：挂起到 onScrollStop 补发，不能直接丢掉
     // （就绪只会在状态变化时判定一次，丢掉就再也没有第二次机会）
     if (this.scrolling) {
@@ -1506,7 +1527,7 @@ export struct ThreadTreePanel {
       return
     }
     this.targetToastPending = false
-    if (this.autoResumeEnabled() && target.source === LocateSource.RESUME && !filtered) {
+    if (shouldAutoActivateTarget(target.source, this.autoResumeEnabled(), filtered)) {
       if (!this.listMounted) return
       clearTimeout(this.targetToastTimer)
       this.targetToastTimer = setTimeout((): void => {
@@ -1548,6 +1569,19 @@ export struct ThreadTreePanel {
   private activatePendingTarget(): void {
     const target: LocateTarget | null = this.pendingTarget
     if (target === null) {
+      return
+    }
+    if (target.source === LocateSource.REFRESH) {
+      /* 刷新锚点：只恢复原中心行，不顶对齐、不高亮、不弹 Toast、不主动标记用户移动视口。 */
+      const refreshIndex: number = this.resolveTargetIndex(target)
+      const refreshPid: number = target.pid
+      this.clearPendingTarget(LocateState.NONE)
+      if (refreshIndex < 0 || !this.listMounted) {
+        return
+      }
+      logger.info('tree-panel refresh anchor restore pid=%{public}d index=%{public}d',
+        refreshPid, refreshIndex)
+      this.scroller.scrollToIndex(refreshIndex, false, ScrollAlign.CENTER)
       return
     }
     if (this.targetState === LocateState.FILTERED) {
@@ -3712,7 +3746,10 @@ export struct ThreadTreePanel {
     })
     .onAppear((): void => {
       this.listMounted = true
-      if (this.autoResumeEnabled() && this.pendingTarget?.source === LocateSource.RESUME) this.promptTargetReady()
+      if (this.pendingTarget !== null &&
+        isAutoRestoredSource(this.pendingTarget.source, this.autoResumeEnabled())) {
+        this.promptTargetReady()
+      }
       this.syncTitleScrollEffect()
     })
     .onDisAppear((): void => {

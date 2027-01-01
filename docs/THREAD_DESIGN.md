@@ -47,7 +47,7 @@ Thread 不是“每次只显示一页”的普通分页页面，而是从任意�
 4. 接近窗口末端时追加下一页，接近窗口开头时前插上一页；两种加载互不阻塞。
 5. 前插不能改变用户正在阅读内容的屏幕位置。
 6. 任意一次 `REPLACE` 后，旧请求、旧定位任务和旧前插事务均不能影响新窗口。
-7. `ThreadNavMode.PAGE` 可选开启左右滑动（默认关闭）。开启后，当前页与前后相邻页各自持有列表和滚动控制器，滑动完成后直接切换交互归属。仅已回收的页面需要按楼层 pid 和视口偏移恢复。当前页完成定位后才在后台准备相邻页。
+7. `ThreadNavMode.PAGE` 可选开启左右滑动（默认关闭）。开启后，当前页与前后相邻页各自持有列表和滚动控制器（**一页一 List**），滑动完成后直接切换交互归属。管理器窗口在滑页模式下始终只含当前 pane 页；已回收的页面按楼层 pid、视口偏移与短尾补白恢复（首次挂载无论是否活动页都恢复）。当前页完成定位后才在后台准备相邻页，且不得为已加载页或已有同页 pane 重复准备。
 
 ## 3. 状态所有权
 
@@ -82,6 +82,37 @@ Thread 不是“每次只显示一页”的普通分页页面，而是从任意�
 - 编辑场景的静默刷新可传 `protectedContent`（pid → 刚提交的新正文）：服务端返回
   的内容与该映射不符（read.php/CDN 缓存未失效、仍是编辑前旧正文）时跳过该楼层
   覆盖，保留乐观更新结果，防止 UI 回退。
+
+### 4.1.1 主动刷新（顶部下拉 / 底部下拉 / 刷新按钮）
+
+主动刷新统一走 `resolveRefreshPlan` 解析范围、`ThreadPaginationManager.mergePage` 提交，
+不再使用「只同步总页数后丢弃响应」的路径：
+
+| 触发 | 刷新目标页 | 是否允许追加后续新页 | 滚动行为 |
+| --- | --- | --- | --- |
+| 顶部下拉（列表位于真正起点，任何页码/模式均可触发） | `loadedPageStart`（传统单页即当前页） | 否 | 原地更新，保留当前滚动位置，不跳末尾 |
+| 底部下拉（`scroller.isAtEnd()` 且 `loadedPageEnd === totalPages`） | `loadedPageEnd` | 仅无缝连续窗口模式 | 保持底部位置，新增页追加在窗口末尾 |
+| 刷新按钮（当前可见页为末页） | `loadedPageEnd` | 仅无缝连续窗口模式 | 同上 |
+| 刷新按钮（当前可见页非末页） | `displayPage` | 否 | 原地刷新当前可见页，同步 `totalPages` |
+
+- 顶部下拉不得再要求 `displayPage === totalPages`：多页帖的首页/中间页只要在列表真正顶部
+  就可以刷新窗口起始页；刷新结果原地合并，窗口不因发现新页而跳到末尾。
+- 末页刷新在**无缝模式**（`threadNavMode !== PAGE`）下可继续请求 `E+1` 并按相邻页逐页合并，
+  保留连续窗口追加；在**传统翻页 / 滑页模式**下只原地更新当前 pane 页并同步 `totalPages`，
+  不得把新增后续页追加进当前活动 pane——后续新页由独立 pane 的 `warmSwipePages` / `preparePane`
+  准备，防止管理器跨多页而 pane 单页造成重复/重叠或位置丢失。
+- 非末页刷新按钮必须真正合并内容（`mergePage` 原地替换/同页追加）并更新数据源与页数；
+  无法开始刷新（加载中、定位/前翻事务中、单帖视图、正在翻页或恢复等）时给出明确提示，
+  不得请求后静默丢弃。
+- 刷新请求使用独立的 `refreshToken`：`loadPosts(..., REPLACE)`、`onThreadChanged`、
+  `aboutToDisappear` 递增 token 并立即清 `refreshingReplies` / `busyEdge`；旧请求提交前同时
+  校验 token 与分页代际，其 `finally` 仅在 token 仍为当前值时清理刷新态。`handleListTouch`
+  的 `busyEdge` 清理同样按 token 守卫，避免旧刷新清掉新会话的提示状态。
+- 刷新/追加使帖子数量或窗口边界变化时统一调用 `clearResumeSpaceOnContentChange` 清除
+  `resumeSpace` 与活动 pane 的短尾补白，避免自动恢复残留空白；滑页恢复时 `space` 随 pane
+  的楼层锚点一起保存与恢复。
+- `updatePageCount` 只增不减（取当前 `totalPages`、`loadedPageEnd` 与服务端值的最大值），
+  保持 `1 <= S <= E <= totalPages` 不变量；与 `mergePage` 的稳定总页数口径一致。
 
 例如窗口为 `[9, 10]` 时，第 8、11 页可以提交；第 7、12 页即使已经返回，也只能缓存。
 
@@ -128,7 +159,25 @@ listPostIndex === managerPostIndex
 
 默认检测到阅读进度时提示「前往查看」。开启「自动恢复阅读位置」后，普通入口先读本地进度，直接请求记录页，将记录楼层顶对齐到导航栏下方。短尾页按实际缺口补足末尾空间。明确指定页码或楼层的入口沿用路由目标。
 
-传统翻页开启「左右滑动翻页」后由水平 PanGesture 裁定。拖动时平移已挂载的列表，松手位移达到阅读区宽度的 12%（限制在 30–58 vp）才翻页，完成和取消都使用临界阻尼。列表顶部和详情末页边界刷新要求单指在边界起手并向外拉动至少 80 vp，松手时再次判定。上滑隐藏底栏，下滑恢复。
+传统翻页开启「左右滑动翻页」后由水平 PanGesture 裁定。拖动时平移已挂载的列表，松手位移达到阅读区宽度的 12%（限制在 30–58 vp）才翻页，完成和取消都使用临界阻尼。列表顶部（真正起点，不要求末页）和详情末页边界刷新要求单指在边界起手并向外拉动至少 80 vp，松手时再次判定。上滑隐藏底栏，下滑恢复。
+
+滑页翻页手势绑定在活动 List 上时必须使用普通 `.gesture(...)`（默认子级优先），不得使用
+`.priorityGesture(...)` 抢占正文代码块/宽表的内层横向 `Scroll`。`ReadingGesture` 的方向锁定与
+`updateSlide` 的位移判断共用同一个横向比例函数 `isHorizontalSwipeDrag`（横移绝对值至少为纵移的 1.4 倍）：
+横向锁定后按滑页处理、否则归入纵向，斜向滑动不会出现两个方向都不响应。
+
+滑页恢复规则（一页一 List）：
+
+- 新创建的 `ThreadPane` 若在 `pagePositions` 中已有历史锚点，标记 `pendingRestore`；首次挂载
+  `onAppear` **无论是否活动页**都恢复锚点（活动页不得跳过），修复 1→2→3→2→1 回退丢位置；
+- 离开页面时保存 `pid`、`offset` 与 `space`；恢复时按 `extraOffset = H - offset` 回到原位置，
+  并把 `space` 带回 pane 的 `contentEndOffset`（活动页同步到 `resumeSpace`）；
+- 恢复完成前（`pendingRestore` 为真）忽略恢复滚动命令发出前的默认 `onScrollIndex`（避免
+  `start=0` 覆盖 `lastScroll*`/`displayPage`），也不记录阅读进度；恢复滚动命令发出后记录真实
+  可见索引，恢复出锚点 index 后才更新 `lastScroll*` 并调度进度记录；
+- `preparePane` / `warmSwipePages` 不得为管理器已加载页或已有同页 pane 再创建 pane；
+- 底部刷新/静默合并不得把新增后续页追加进当前活动 pane，`onScrollIndex` 也不再通过改写
+  `pane.page` 或重建驻留 pane 来「跟随」多页窗口。
 
 ### 4.5 `PREPEND` 是显式锚点事务
 
@@ -164,7 +213,9 @@ listPostIndex === managerPostIndex
 - 回复/贴条/编辑成功后默认走静默刷新（`silentRefreshAfterPost` → `mergePage`）：
   不重建窗口、不发生位移，且不得设置 `pendingTargetPid`。窗口停在中间页时
   新楼层不在窗口内、数据无变化，不发起请求；贴条/编辑刷新目标楼层所在页，
-  合并该页后即结束，不逐页推进窗口。
+  合并该页后即结束，不逐页推进窗口。回复场景仅在无缝模式且窗口覆盖末页时
+  逐页合并服务端新增的后续页；滑页/传统翻页模式只原地更新当前 pane 页并同步
+  `totalPages`，新增后续页交给独立 pane 的 warm/prepare，不追加进当前活动 pane。
 - 编辑成功后先以提交正文乐观更新本地楼层（换行转 `<br/>`，其余 BBCode 原样），
   并递增该楼层 `uiRev` 使 LazyForEach 键值变化立即重建显示；再发起静默刷新：
   刚提交后 read.php/CDN 缓存可能未失效，乐观更新保证用户第一时间看到新正文。
@@ -172,7 +223,7 @@ listPostIndex === managerPostIndex
   （缓存未失效）时跳过覆盖，保留乐观更新结果。
 - Toast 的「前往查看」是用户显式的新定位意图：目标 pid 解析链为 post.php 响应
   pid → 静默刷新追加的新楼层 pid（仅回复场景记录；并发回复时窗口末尾可能为他人
-  楼层，属近似）→ 仍未知时加载服务端末页并定位其最后一个楼层（`pendingTargetLastPost`，
+  楼层，属近似；每次新回复开始前先清空旧记录，避免跨回复残留）→ 仍未知时加载服务端末页并定位其最后一个楼层（`pendingTargetLastPost`，
   由 REPLACE 提交分支消费为末项 pid）。窗口内命中直接居中滚动（零请求）；未命中
   时以新 pid 发起整页 `REPLACE` 定位（请求不携带 pid），页内未命中再走一次单帖
   兜底；只看楼主模式下提前提示不可见。
@@ -395,6 +446,12 @@ TITLE_SCROLL_EFFECT_DISTANCE = 20vp
 | 引用弹窗内编辑后正文仍是旧内容 | `PostItem` 的 `@Prop` 虽更新，但 `BBCodeContentView.nodes` 是普通字段、`cachedGroups` 只在 `aboutToAppear` 生成，弹窗没有 LazyForEach 键重建 | 弹窗 `Scroll` 内用 `ForEach`（键 `pid + uiRev`，附本地替换版本）重建 `renderPost` 子树 | 只替换 `@State post` 指望正文自动刷新；为刷新正文整页重建 |
 | 离线存档引用弹窗查错页，或主楼提示不存在 | 引用头携带的是线上页码，`getSavedThreadResult` 却按存档页序读取 | 调用方传 `archiveStartPage`（存档 `startPage`），按 `archivePage = onlinePage - startPage + 1` 换算；主楼仅在存档从线上第 1 页起保存时可命中，越界明确提示未包含 | 把线上页码直接当存档页序；把存档页序写回引用头 |
 | 引用弹窗内点赞/投票与页面实例状态分叉 | 弹窗复用完整可交互 `PostItem`，两边各持局部乐观状态 | `interactionsReadOnly` 显式只读：点赞/踩禁用、投票帖不渲染选择/提交并兜底守卫；回复/编辑保留 | 复用 `materialSurface` 兼作交互开关；保留可交互但不与页面同步 |
+| 多页帖首页/中间页顶部下拉不触发刷新，或触发后跳到末尾 | 顶部条件要求 `displayPage === totalPages`，且刷新固定请求 `totalPages` | 顶部下拉只判断列表真正起点，刷新 `loadedPageStart` 原地合并、保留滚动位置 | 把顶部刷新绑定到末页；刷新统一请求末页 |
+| 非末页刷新按钮只改总页数、内容不更新 | 旧 `refreshReplies` 在非末页 `updatePageCount` 后直接 break，响应被丢弃 | 按 `resolveRefreshPlan` 刷新可见页，`mergePage` 原地更新数据源与页数 | 请求后仅同步 `totalPages`；无请求时静默返回 |
+| 滑页末页刷新/静默刷新后出现重复或重叠 pane、回退丢位置 | 把新增后续页追加进当前活动 pane，mgr 跨多页而 pane 单页；`restoreNeighbor` 只在非活动 pane 的 `onAppear` 调用 | 滑页/传统翻页只原地更新当前 pane 页并同步 `totalPages`，新页独立 pane warm/prepare 且防重；新增 `pendingRestore` 首次挂载无论 active 都恢复，保存/恢复 `space`，恢复前不写进度 | `onScrollIndex` 回写 `pane.page` 重建驻留 pane；依赖默认 start=0；只恢复非活动 pane |
+| 旧刷新请求清掉新会话的刷新态或边缘提示 | 旧请求 `finally` 无条件清 `refreshingReplies` / `busyEdge` | `refreshToken` 在 REPLACE/切帖/离页递增并立即清状态，旧请求 finally 与 `handleListTouch` 清理按 token 守卫 | 只按分页代际判断；固定延时 |
+| 斜向滑动两个方向都不响应 | `ReadingGesture` 方向锁定比例与 `updateSlide` 位移阈值不一致 | 共用 `isHorizontalSwipeDrag`（横移绝对值至少为纵移的 1.4 倍）判定横向，否则归入纵向 | 两处各写一套阈值 |
+| 正文代码块/宽表无法横向滚动，手势被滑页抢走 | 父级 List 使用 `priorityGesture` 抢占子级内层横向 `Scroll` | 父级改用普通 `.gesture(...)`，默认子级优先，方向仲裁决定翻页或内层滚动 | 全局关闭滑页；移除内层 Scroll |
 
 ## 8. 诊断与日志
 
@@ -416,6 +473,7 @@ hdc shell hilog -x -T ThreadPanel -v time
 | `list-nav fallback` | 整页未命中 pid 后是否只发起一次兜底 |
 | `quote-jump local` | 已加载目标是否走零请求页内定位 |
 | `prepend-anchor prepared/restore/applied` | pid、前后索引、原 y、恢复偏移和代际 |
+| `pane-anchor restore` | 滑页回退恢复的页码、pid、锚点 index 与短尾补白 space |
 | `page-edge next/previous` | 哪个可见范围触发了哪一相邻页 |
 | `prefetch start/end` | 预取范围是否属于当前代际和窗口两侧 |
 
@@ -426,7 +484,7 @@ hdc shell hilog -x -T ThreadPanel -v time
 ### 9.1 自动验证
 
 - API 26 debug HAP 构建通过。
-- `ThreadPaginationUnit.test.ets` 通过，至少覆盖：相邻页提交、非相邻页拒绝、空页推进、pid 去重、双向扩展保持同代际。
+- `ThreadPaginationUnit.test.ets` 通过，至少覆盖：相邻页提交、非相邻页拒绝、空页推进、pid 去重、双向扩展保持同代际；刷新计划（顶部/底部/按钮在无缝与滑页模式下的目标页与扩展策略）、`updatePageCount` 只增不减且不移动窗口、`mergePage` 刷新边界（窗口内页原地更新不追加、滑页末页刷新只同步总页数不推进窗口、无缝末页才追加相邻新页）。
 - 修改分页管理器时，新增或变更的不变量必须有对应单元测试；仅更新本文不算验证。
 
 ### 9.2 设备或模拟器验证

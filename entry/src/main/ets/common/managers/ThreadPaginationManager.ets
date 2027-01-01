@@ -123,14 +123,16 @@ export class ThreadPaginationManager extends PaginationManager {
     return this.extendTail(rawPosts, page, totalPages)
   }
 
-  /** 刷新已读末页时补齐该页新增楼层，跨页之前先保留旧页尾的位置。 */
-  refreshTail(rawPosts: PostInfo[], page: number, totalPages: number): PostInfo[] {
-    if (page !== this.loadedPageEnd) return []
-    return this.extendTail(rawPosts, page, totalPages)
-  }
-
+  /**
+   * 同步服务端总页数，保持当前窗口不变（滑页切回已驻留 pane 时使用）。
+   *
+   * 总页数只增不减：服务端临时返回更小的总页数时保留当前值，避免已加载窗口
+   * 越过 totalPages 破坏 `1 <= S <= E <= totalPages` 不变量。
+   *
+   * @param totalPages - 服务端确认的总页数
+   */
   updatePageCount(totalPages: number): void {
-    this.applyState(this.loadedPageEnd, Math.max(this.loadedPageEnd, totalPages))
+    this.applyState(this.loadedPageEnd, Math.max(this.totalPages, this.loadedPageEnd, totalPages))
   }
 
   private extendTail(rawPosts: PostInfo[], page: number, totalPages: number): PostInfo[] {
@@ -268,7 +270,7 @@ export class ThreadPaginationManager extends PaginationManager {
   }
 
   /**
-   * 用服务端一页的最新数据合并进当前窗口（回复/贴条/编辑成功后的静默刷新专用）。
+   * 用服务端一页的最新数据合并进当前窗口（回复/贴条/编辑后的静默刷新与主动刷新共用）。
    *
    * 与 REPLACE 不同：不 reset、不推进代际、不改变窗口起始，调用方因此必须
    * 自行校验请求代际后再提交。与 APPEND/PREPEND 相同：只有窗口内页或相邻
@@ -391,4 +393,75 @@ export class MergePageResult {
 
   /** 追加到窗口末尾的新帖子（末页新楼层或整页相邻新页）。 */
   appendedPosts: PostInfo[] = []
+}
+
+/** 刷新触发来源。 */
+export class ThreadRefreshTrigger {
+  /** 列表顶部下拉。 */
+  static readonly TOP: number = 1
+  /** 列表底部下拉（仅窗口覆盖服务端末页时允许）。 */
+  static readonly BOTTOM: number = 2
+  /** 底部刷新按钮。 */
+  static readonly BUTTON: number = 3
+}
+
+/** 一次刷新请求的目标页与窗口扩展策略。 */
+export class ThreadRefreshPlan {
+  /** 触发来源（见 {@link ThreadRefreshTrigger}）。 */
+  trigger: number = ThreadRefreshTrigger.TOP
+
+  /** 需要请求并合并的页（从该页开始）。 */
+  page: number = 1
+
+  /** 是否允许把服务端新增的后续页追加进当前连续窗口（仅无缝模式末页刷新）。 */
+  extendTail: boolean = false
+}
+
+/**
+ * 根据触发来源与当前窗口状态解析刷新范围。
+ *
+ * 规则：
+ * - 顶部下拉：始终刷新当前连续窗口的起始页 `loadedPageStart`，不追加后续新页，
+ *   保证原地刷新且不把用户带向末尾；传统单页模式下即当前页。
+ * - 底部下拉：刷新窗口末页（调用方保证此时窗口覆盖服务端末页）；仅无缝模式把
+ *   服务端新增的后续页追加进连续窗口。
+ * - 刷新按钮：当前可见页是服务端末页时等价于末页刷新；否则只原地刷新可见页
+ *   `displayPage`，不推进窗口、不追加新页。
+ * - 滑页 / 传统翻页（`continuousWindow=false`）任何刷新都不得把新页追加进当前窗口；
+ *   新增页交给独立 pane 的 warm/prepare。
+ *
+ * @param trigger - 触发来源（见 `ThreadRefreshTrigger`）
+ * @param loadedPageStart - 连续窗口起始页
+ * @param loadedPageEnd - 连续窗口结束页
+ * @param displayPage - 当前可见页
+ * @param totalPages - 服务端总页数
+ * @param continuousWindow - 是否为无缝连续窗口模式
+ * @returns 刷新计划
+ */
+export function resolveRefreshPlan(trigger: number, loadedPageStart: number, loadedPageEnd: number,
+  displayPage: number, totalPages: number, continuousWindow: boolean): ThreadRefreshPlan {
+  const plan: ThreadRefreshPlan = new ThreadRefreshPlan()
+  plan.trigger = trigger
+  const safeStart: number = Math.max(1, loadedPageStart)
+  const safeEnd: number = Math.max(safeStart, loadedPageEnd)
+  const safeDisplay: number = Math.max(1, displayPage)
+  if (trigger === ThreadRefreshTrigger.TOP) {
+    plan.page = safeStart
+    plan.extendTail = false
+    return plan
+  }
+  if (trigger === ThreadRefreshTrigger.BOTTOM) {
+    plan.page = safeEnd
+    plan.extendTail = continuousWindow
+    return plan
+  }
+  /* 刷新按钮（未知来源按按钮语义保守退化）：按当前可见页与末页语义决定 */
+  if (safeDisplay >= Math.max(safeEnd, totalPages)) {
+    plan.page = safeEnd
+    plan.extendTail = continuousWindow
+  } else {
+    plan.page = safeDisplay
+    plan.extendTail = false
+  }
+  return plan
 }

@@ -5,7 +5,7 @@
  * 递进树必须先有数据才能定位，因此「跳转」不是一个瞬时动作，而是
  * 「登记目标 → 等目标进入已提交的树 → 就绪后由用户决定是否前往」。
  *
- * 三种来源共用同一套状态机（`LocateSource`），只有文案不同。
+ * 四种来源共用同一套状态机（`LocateSource`），只有文案与自动恢复策略不同。
  */
 
 /** 定位目标来源。 */
@@ -16,6 +16,13 @@ export class LocateSource {
   static readonly ROUTE: string = 'route'
   /** 加载中用户点了尚未加载的楼层链接。 */
   static readonly USER: string = 'user'
+  /**
+   * 整帖刷新/重抓前登记的原中心位置（`loadTree(true)` 的刷新锚点）。
+   *
+   * 与 `RESUME` 拆开：刷新锚点不参与「上次阅读位置」提示，也不受自动恢复阅读位置
+   * 开关的顶对齐策略影响；目标重新进入树后静默恢复原中心行，不打扰用户。
+   */
+  static readonly REFRESH: string = 'refresh'
 }
 
 /** 定位目标状态。 */

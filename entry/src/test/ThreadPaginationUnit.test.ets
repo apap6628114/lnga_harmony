@@ -1,5 +1,11 @@
 import { describe, it, expect } from '@ohos/hypium'
-import { ThreadPaginationManager, MergePageResult } from '../main/ets/common/managers/ThreadPaginationManager'
+import {
+  MergePageResult,
+  resolveRefreshPlan,
+  ThreadPaginationManager,
+  ThreadRefreshPlan,
+  ThreadRefreshTrigger
+} from '../main/ets/common/managers/ThreadPaginationManager'
 import { PostInfo } from '../main/ets/model/PostInfo'
 
 /**
@@ -309,6 +315,174 @@ export default function threadPaginationUnitTest(): void {
       expect(confirmedResult.updatedIndices.length).assertEqual(1)
       expect(manager.posts[0].content).assertEqual('new text after edit')
       expect(manager.posts[0].uiRev).assertEqual(1)
+    })
+  })
+
+  describe('threadRefreshPlan', (): void => {
+    it('topRefreshesWindowStartWithoutExtendingTail', 0, (): void => {
+      /** 顶部下拉刷新当前窗口起始页（不是当前可见页/末页），且不追加后续页。 */
+      const plan: ThreadRefreshPlan = resolveRefreshPlan(
+        ThreadRefreshTrigger.TOP, 3, 5, 5, 8, true)
+
+      expect(plan.page).assertEqual(3)
+      expect(plan.extendTail).assertFalse()
+    })
+
+    it('topRefreshSinglePageUsesStartPage', 0, (): void => {
+      /** 传统单页窗口下窗口起始页即当前页。 */
+      const plan: ThreadRefreshPlan = resolveRefreshPlan(
+        ThreadRefreshTrigger.TOP, 5, 5, 5, 5, false)
+
+      expect(plan.page).assertEqual(5)
+      expect(plan.extendTail).assertFalse()
+    })
+
+    it('bottomRefreshExtendsTailOnlyInSeamlessMode', 0, (): void => {
+      /** 底部下拉刷新末页；只有无缝模式允许把新增后续页追加进连续窗口。 */
+      const seamless: ThreadRefreshPlan = resolveRefreshPlan(
+        ThreadRefreshTrigger.BOTTOM, 2, 5, 5, 8, true)
+      const paged: ThreadRefreshPlan = resolveRefreshPlan(
+        ThreadRefreshTrigger.BOTTOM, 2, 5, 5, 8, false)
+
+      expect(seamless.page).assertEqual(5)
+      expect(seamless.extendTail).assertTrue()
+      expect(paged.page).assertEqual(5)
+      expect(paged.extendTail).assertFalse()
+    })
+
+    it('buttonOnLastPageUsesTailRulePerMode', 0, (): void => {
+      /** 末页刷新按钮等价于末页刷新：无缝模式可扩展，滑页/传统翻页只原地刷新。 */
+      const seamless: ThreadRefreshPlan = resolveRefreshPlan(
+        ThreadRefreshTrigger.BUTTON, 2, 6, 6, 6, true)
+      const paged: ThreadRefreshPlan = resolveRefreshPlan(
+        ThreadRefreshTrigger.BUTTON, 2, 6, 6, 6, false)
+
+      expect(seamless.page).assertEqual(6)
+      expect(seamless.extendTail).assertTrue()
+      expect(paged.page).assertEqual(6)
+      expect(paged.extendTail).assertFalse()
+    })
+
+    it('buttonOnNonLastPageRefreshesVisiblePageOnly', 0, (): void => {
+      /** 非末页按钮刷新当前可见页，不把窗口末页当作刷新目标，也不追加新页。 */
+      const seamless: ThreadRefreshPlan = resolveRefreshPlan(
+        ThreadRefreshTrigger.BUTTON, 1, 5, 3, 8, true)
+      const paged: ThreadRefreshPlan = resolveRefreshPlan(
+        ThreadRefreshTrigger.BUTTON, 1, 5, 3, 8, false)
+
+      expect(seamless.page).assertEqual(3)
+      expect(seamless.extendTail).assertFalse()
+      expect(paged.page).assertEqual(3)
+      expect(paged.extendTail).assertFalse()
+    })
+  })
+
+  describe('threadPaginationRefreshBoundaries', (): void => {
+    it('updatePageCountKeepsWindowAndOnlyGrowsTotal', 0, (): void => {
+      /** 总页数同步保持窗口不变且只增不减；更小的服务端值不得回退已加载范围。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      manager.replaceWith([createPost(50, 50)], 5, 5)
+
+      manager.updatePageCount(7)
+      expect(manager.totalPages).assertEqual(7)
+      expect(manager.loadedPageStart).assertEqual(5)
+      expect(manager.loadedPageEnd).assertEqual(5)
+      expect(manager.posts.length).assertEqual(1)
+
+      manager.updatePageCount(3)
+      expect(manager.totalPages).assertEqual(7)
+      expect(manager.loadedPageEnd).assertEqual(5)
+      expect(manager.hasNextPage()).assertTrue()
+    })
+
+    it('updatePageCountNeverDropsBelowWindowEnd', 0, (): void => {
+      /** 即使 totalPages 参数小于窗口末页，也以窗口末页为下界保持不变量。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      manager.replaceWith([createPost(50, 50)], 5, 6)
+
+      manager.updatePageCount(2)
+
+      expect(manager.totalPages).assertEqual(6)
+      expect(manager.loadedPageStart).assertEqual(5)
+      expect(manager.loadedPageEnd).assertEqual(5)
+    })
+
+    it('mergesVisibleMiddlePageInPlaceWithoutTouchingWindow', 0, (): void => {
+      /** 非末页按钮刷新：窗口内页原地替换，异常新 pid 不追加，窗口与页序不变。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      manager.replaceWith([createPost(20, 20)], 2, 6)
+      manager.appendPosts([createPost(30, 30)], 3, 6)
+      manager.appendPosts([createPost(40, 40)], 4, 6)
+      const updated: PostInfo = createPost(30, 30)
+      updated.content = 'refreshed page 3'
+
+      const result: MergePageResult = manager.mergePage(
+        [updated, createPost(35, 35)], 3, 6)
+
+      expect(result.updatedIndices.length).assertEqual(1)
+      expect(result.updatedIndices[0]).assertEqual(1)
+      expect(result.appendedPosts.length).assertEqual(0)
+      expect(manager.posts[1].content).assertEqual('refreshed page 3')
+      expect(manager.posts.length).assertEqual(3)
+      expect(manager.loadedPageStart).assertEqual(2)
+      expect(manager.loadedPageEnd).assertEqual(4)
+      expect(manager.pageOfIndex[0]).assertEqual(2)
+      expect(manager.pageOfIndex[2]).assertEqual(4)
+    })
+
+    it('mergesWindowStartRefreshKeepingWindowAndMonotonicTotal', 0, (): void => {
+      /** 顶部刷新多页窗口起始页：只更新该页内容，窗口不变；更小总页数不回退。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      manager.replaceWith([createPost(30, 30)], 3, 5)
+      manager.appendPosts([createPost(40, 40)], 4, 5)
+      manager.appendPosts([createPost(50, 50)], 5, 5)
+      const updated: PostInfo = createPost(30, 30)
+      updated.content = 'refreshed page 3'
+
+      const result: MergePageResult = manager.mergePage(
+        [updated, createPost(31, 31)], 3, 4)
+
+      expect(result.updatedIndices.length).assertEqual(1)
+      expect(result.appendedPosts.length).assertEqual(0)
+      expect(manager.posts.length).assertEqual(3)
+      expect(manager.loadedPageStart).assertEqual(3)
+      expect(manager.loadedPageEnd).assertEqual(5)
+      expect(manager.totalPages).assertEqual(5)
+    })
+
+    it('mergesSinglePageSwipeRefreshUpdatingTotalWithoutAdvancingWindow', 0, (): void => {
+      /** 滑页末页刷新遇到服务端翻页：只更新当前页并同步 totalPages，不向当前 pane 追加新页。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      manager.replaceWith([createPost(50, 50)], 5, 5)
+      const updated: PostInfo = createPost(50, 50)
+      updated.content = 'refreshed last page'
+
+      const result: MergePageResult = manager.mergePage(
+        [updated, createPost(51, 51)], 5, 6)
+
+      expect(result.updatedIndices.length).assertEqual(1)
+      expect(result.appendedPosts.length).assertEqual(0)
+      expect(manager.posts.length).assertEqual(1)
+      expect(manager.loadedPageStart).assertEqual(5)
+      expect(manager.loadedPageEnd).assertEqual(5)
+      expect(manager.totalPages).assertEqual(6)
+    })
+
+    it('mergesAdjacentNewPageOnlyWhenCallerElectsToExtendTail', 0, (): void => {
+      /** 无缝末页刷新才继续请求并合并相邻新页；第 5 页先同步总页数，第 6 页整页追加。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      manager.replaceWith([createPost(50, 50)], 5, 5)
+
+      const oldLast: MergePageResult = manager.mergePage([createPost(50, 50)], 5, 6)
+      expect(oldLast.appendedPosts.length).assertEqual(0)
+      expect(manager.totalPages).assertEqual(6)
+
+      const newLast: MergePageResult = manager.mergePage(
+        [createPost(60, 60), createPost(61, 61)], 6, 6)
+      expect(newLast.appendedPosts.length).assertEqual(2)
+      expect(manager.loadedPageEnd).assertEqual(6)
+      expect(manager.posts.length).assertEqual(3)
+      expect(manager.pageOfIndex[2]).assertEqual(6)
     })
   })
 }
