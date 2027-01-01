@@ -47,6 +47,14 @@ import { getActiveAiValidationMessage } from '../service/ai/ActiveAiService'
 import { bbNodesToPlainText } from '../common/utils/Utils'
 import { UIMaterialManager } from '../common/managers/UIMaterialManager'
 import { TitleScrollEffect } from '../common/utils/TitleScrollEffect'
+import { bumpAppStorageVersion } from '../common/utils/AppStorageVersion'
+import {
+  clearAllVoteSnapshots,
+  publishVoteSnapshot,
+  readVoteSnapshot,
+  THREAD_VOTE_VERSION_KEY,
+  VoteSnapshot
+} from '../common/utils/VoteSync'
 import { applyBlacklistStateToPosts } from '../common/utils/BlacklistUtils'
 import { dismissAnalyzerSessions } from '../common/media/ImageAnalyzerSession'
 import {
@@ -673,6 +681,7 @@ export struct ThreadTreePanel {
    */
   private loadTree(keepSubject: boolean): void {
     this.fetchGeneration++
+    clearAllVoteSnapshots()
     const generation: number = this.fetchGeneration
     clearTimeout(this.progressRecordTimer)
     this.progressRecordTimer = -1
@@ -2579,13 +2588,31 @@ export struct ThreadTreePanel {
     const isDown: boolean = downPids.has(pidKey)
     const scoreDelta: number = (isUp ? 1 : 0) - (wasUp ? 1 : 0)
     const score2Delta: number = (isDown ? 1 : 0) - (wasDown ? 1 : 0)
+    const canonical: PostInfo | null = this.findAllPostByPid(post.pid)
+    let baseScore: number = post.score
+    let baseScore2: number = post.score_2
+    if (canonical !== null) {
+      baseScore = canonical.score
+      baseScore2 = canonical.score_2
+    } else {
+      const snapshot: VoteSnapshot | undefined = readVoteSnapshot(appStore.auth.uid, post.pid)
+      if (snapshot !== undefined) {
+        baseScore = snapshot.score
+        baseScore2 = snapshot.score2
+      }
+    }
+    const nextScore: number = baseScore + scoreDelta
+    const nextScore2: number = baseScore2 + score2Delta
     post.score += scoreDelta
     post.score_2 += score2Delta
-    const canonical: PostInfo | null = this.findAllPostByPid(post.pid)
     if (canonical !== null && canonical !== post) {
       canonical.score += scoreDelta
       canonical.score_2 += score2Delta
     }
+    /* 树页行与引用弹窗共享投票快照：弹窗可能是未在本帖模型内的楼层，同样以绝对分数广播。 */
+    this.quoteDialogStack.syncVote(post.pid, nextScore, nextScore2)
+    publishVoteSnapshot(appStore.auth.uid, post.pid, isUp, isDown, nextScore, nextScore2)
+    bumpAppStorageVersion(THREAD_VOTE_VERSION_KEY)
     if (result.message.length > 0) {
       appStore.showToast(result.message)
     }
@@ -2618,6 +2645,7 @@ export struct ThreadTreePanel {
    * 读取本账号在当前帖子的历史投票记录。
    */
   private async loadPersistedVotes(): Promise<void> {
+    clearAllVoteSnapshots()
     if (!appStore.auth.isAuthenticated) {
       return
     }
@@ -2659,7 +2687,7 @@ export struct ThreadTreePanel {
       builder: QuotedFloorDialog({
         layerId: layerId,
         load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, saved, this.archiveStartPage),
-        renderPost: (post: PostInfo): void => { this.postCell(post, post.content, true, true) },
+        renderPost: (post: PostInfo): void => { this.postCell(post, post.content, true) },
         postSync: postSync
       }),
       alignment: DialogAlignment.Center,
@@ -3568,17 +3596,14 @@ export struct ThreadTreePanel {
    * @param post - 楼层
    * @param displayContent - 树模式正文（已剥离引用区）
    * @param materialSurface - 是否位于系统材质弹窗内容层（由引用弹窗传入）
-   * @param interactionsReadOnly - 是否只读展示互动（引用弹窗内禁用点赞/踩/投票提交）
    */
   @Builder
-  postCell(post: PostInfo, displayContent: string, materialSurface: boolean = false,
-    interactionsReadOnly: boolean = false) {
+  postCell(post: PostInfo, displayContent: string, materialSurface: boolean = false) {
     PostItem({
       post: post,
       displayContent: displayContent,
       showContent: displayContent.length > 0,
       materialSurface: materialSurface,
-      interactionsReadOnly: interactionsReadOnly,
       isVotedUp: this.votedUpPids.has(String(post.pid)),
       isVotedDown: this.votedDownPids.has(String(post.pid)),
       holdingHand: this.holdingStatus,

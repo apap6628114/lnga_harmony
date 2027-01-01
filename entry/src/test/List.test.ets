@@ -56,6 +56,7 @@ import threadTreeIncrementalUnitTest from './ThreadTreeIncrementalUnit.test';
 import threadTreeLocalMergeUnitTest from './ThreadTreeLocalMergeUnit.test';
 import savedThreadTreeUnitTest from './SavedThreadTreeUnit.test';
 import settingsDependencyPolicyUnitTest from './SettingsDependencyPolicyUnit.test';
+import voteSyncUnitTest from './VoteSyncUnit.test';
 
 /**
  * 注册全部本地单元测试。
@@ -119,4 +120,5 @@ export default function testsuite(): void {
   threadTreeLocalMergeUnitTest();
   savedThreadTreeUnitTest();
   settingsDependencyPolicyUnitTest();
+  voteSyncUnitTest();
 }

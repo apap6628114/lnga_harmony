@@ -21,21 +21,35 @@ import { isNgaDomain } from '../utils/LinkUtils'
  */
 export class QuoteDialogPostSync {
   private apply: ((post: PostInfo) => void) | null = null
+  private applyVote: ((pid: number, score: number, score2: number) => void) | null = null
 
   /** 由弹窗在 aboutToAppear 绑定自身更新入口。 */
   bind(apply: (post: PostInfo) => void): void {
     this.apply = apply
   }
 
+  /** 由弹窗在 aboutToAppear 绑定投票分数同步入口。 */
+  bindVote(applyVote: (pid: number, score: number, score2: number) => void): void {
+    this.applyVote = applyVote
+  }
+
   /** 弹窗销毁时解除，避免持有已销毁组件的闭包。 */
   clear(): void {
     this.apply = null
+    this.applyVote = null
   }
 
   /** 推送一个已更新的楼层。 */
   update(post: PostInfo): void {
     if (this.apply !== null) {
       this.apply(post)
+    }
+  }
+
+  /** 推送一次成功的点赞/点踩分数，供弹窗模型与后续重建使用。 */
+  updateVote(pid: number, score: number, score2: number): void {
+    if (this.applyVote !== null) {
+      this.applyVote(pid, score, score2)
     }
   }
 }
@@ -109,6 +123,13 @@ class QuoteDialogRegistry {
     }
   }
 
+  /** 点赞/点踩成功后把最新分数同步给仍打开的引用弹窗。 */
+  syncVote(pid: number, score: number, score2: number): void {
+    for (let i: number = 0; i < this.layers.length; i++) {
+      this.layers[i].postSync?.updateVote(pid, score, score2)
+    }
+  }
+
   /** 活动层数变化后重算深度镜像（唯一写入点）。 */
   private syncDepth(): void {
     floatingLayerStore.quoteDialogDepth = this.layers.length
@@ -165,6 +186,11 @@ export class QuoteDialogStack {
   /** 编辑成功后把同一 pid 的更新楼层同步给仍打开的引用弹窗。 */
   syncPost(post: PostInfo): void {
     activeQuoteDialogs.syncPost(post)
+  }
+
+  /** 点赞/点踩成功后把最新分数同步给仍打开的引用弹窗。 */
+  syncVote(pid: number, score: number, score2: number): void {
+    activeQuoteDialogs.syncVote(pid, score, score2)
   }
 }
 
@@ -307,6 +333,9 @@ export struct QuotedFloorDialog {
     this.postSync?.bind((updated: PostInfo): void => {
       this.applyUpdatedPost(updated)
     })
+    this.postSync?.bindVote((pid: number, score: number, score2: number): void => {
+      this.applyVoteUpdate(pid, score, score2)
+    })
     this.load().then((post: PostInfo): void => {
       if (this.active) this.post = post
     }).catch((error: Error): void => {
@@ -328,6 +357,20 @@ export struct QuotedFloorDialog {
     this.post = updated
     this.renderRevision++
     this.errorText = ''
+  }
+
+  /**
+   * 接收点赞/点踩成功后的最新分数。
+   *
+   * 只更新当前展示楼层的模型分数，不递增 `renderRevision`（避免整篇正文重建）；
+   * 弹窗内 `PostVoteBar` 通过共享投票快照版本号自行同步显示状态。
+   */
+  private applyVoteUpdate(pid: number, score: number, score2: number): void {
+    if (this.post === null || this.post.pid !== pid) {
+      return
+    }
+    this.post.score = score
+    this.post.score_2 = score2
   }
 
   /** 当前待渲染楼层：仅一项，键值变化时由 ForEach 重建 renderPost 内容。 */

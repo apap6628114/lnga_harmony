@@ -5,6 +5,14 @@ import { parseVote, votePercent, barPercent, scoreValue } from '../../../parser/
 import { submitPollVote } from '../../../service/api/VoteApi'
 import { appStore } from '../../../store/AppStore'
 import { formatTimestampCST } from '../../utils/Utils'
+import { bumpAppStorageVersion } from '../../utils/AppStorageVersion'
+import {
+  cloneVoteInfo,
+  POLL_VOTE_VERSION_KEY,
+  PollVoteSnapshot,
+  publishPollSnapshot,
+  readPollSnapshot
+} from '../../utils/VoteSync'
 import { PostMaterialTokens } from './PostMaterialTokens'
 
 /**
@@ -25,8 +33,8 @@ export struct PostPoll {
   @Prop post: PostInfo = new PostInfo()
   /** 是否位于系统材质弹窗内容层。 */
   @Prop materialSurface: boolean = false
-  /** 是否只读展示（引用弹窗内禁用投票选择与提交，避免与页面实例状态分叉）。 */
-  @Prop interactionsReadOnly: boolean = false
+  /** 投票帖提交状态广播版本号：页面与引用弹窗内的投票卡按共享快照同步。 */
+  @StorageProp('pollVoteVersion') @Watch('onPollVoteVersionChange') private pollVoteVersion: number = 0
   /** 当前选中的选项 ID */
   @State private selectedIds: string[] = []
   /** 是否提交中 */
@@ -35,6 +43,8 @@ export struct PostPoll {
   @State private submitted: boolean = false
   /** 解码后的投票数据（提交成功后乐观更新票数） */
   @State private voteData: VoteInfo = new VoteInfo()
+  /** 最近一次已应用的投票快照序号。 */
+  private lastAppliedPollSerial: number = 0
 
   aboutToAppear(): void {
     const parsed: VoteInfo | null = parseVote(this.post.vote)
@@ -42,6 +52,7 @@ export struct PostPoll {
       this.voteData = parsed
     }
     this.restoreSubmitted()
+    this.applyStoredPollSnapshot()
   }
 
   aboutToReuse(params: Record<string, Object>): void {
@@ -56,6 +67,47 @@ export struct PostPoll {
       this.voteData = new VoteInfo()
     }
     this.restoreSubmitted()
+    this.applyStoredPollSnapshot()
+  }
+
+  /**
+   * 挂载/复用时应用当前账号已有的投票快照。
+   *
+   * 页面先投票再打开引用弹窗时，弹窗里的 `post.vote` 可能仍是服务端旧字符串，
+   * 必须优先采用本会话内的最新投票快照，避免票数与已投状态回退。
+   */
+  private applyStoredPollSnapshot(): void {
+    const snapshot: PollVoteSnapshot | undefined = readPollSnapshot(appStore.auth.uid, this.post.tid)
+    if (snapshot === undefined || snapshot.tid !== this.post.tid) {
+      this.lastAppliedPollSerial = 0
+      return
+    }
+    this.applyPollSnapshot(snapshot)
+  }
+
+  /** 把快照内容写入本投票卡。 */
+  private applyPollSnapshot(snapshot: PollVoteSnapshot): void {
+    this.voteData = cloneVoteInfo(snapshot.voteData)
+    this.submitted = snapshot.submitted
+    this.selectedIds = []
+    this.submitting = false
+    this.lastAppliedPollSerial = snapshot.serial
+  }
+
+  /** 页面或其他引用弹窗提交投票后，按共享快照同步票数与已投状态。 */
+  private onPollVoteVersionChange(): void {
+    const snapshot: PollVoteSnapshot | undefined = readPollSnapshot(appStore.auth.uid, this.post.tid)
+    if (snapshot === undefined || snapshot.tid !== this.post.tid ||
+      snapshot.serial <= this.lastAppliedPollSerial) {
+      return
+    }
+    this.applyPollSnapshot(snapshot)
+  }
+
+  /** 发布当前投票卡状态并递增版本号，触发页面与其它弹窗同步。 */
+  private publishCurrentPollState(): void {
+    publishPollSnapshot(appStore.auth.uid, this.post.tid, this.voteData, this.submitted)
+    bumpAppStorageVersion(POLL_VOTE_VERSION_KEY)
   }
 
   /**
@@ -131,8 +183,7 @@ export struct PostPoll {
    * 是否可以交互投票：类型为投票、未结束、已登录、未提交。
    */
   private canVote(): boolean {
-    // 引用弹窗只读承载：即使类型/登录/时效都满足，也不展示选择控件与提交按钮。
-    return !this.interactionsReadOnly && this.voteData.type === 0 && this.isActive() &&
+    return this.voteData.type === 0 && this.isActive() &&
       this.isLoggedIn() && !this.submitted
   }
 
@@ -153,7 +204,7 @@ export struct PostPoll {
   }
 
   private onOptionTap(opt: VoteOption): void {
-    if (this.interactionsReadOnly || !this.canVote() || this.submitting) {
+    if (!this.canVote() || this.submitting) {
       return
     }
     if (this.isMultiSelect()) {
@@ -180,7 +231,7 @@ export struct PostPoll {
   }
 
   private onTapSubmit(): void {
-    if (this.interactionsReadOnly || this.submitting || this.selectedIds.length === 0) {
+    if (this.submitting || this.selectedIds.length === 0) {
       return
     }
     this.submitting = true
@@ -198,15 +249,18 @@ export struct PostPoll {
         this.submitted = true
         this.selectedIds = []
         appStore.markPollVoted(appStore.auth.uid, String(submitTid))
+        this.publishCurrentPollState()
       } else {
         appStore.showToast(result.error || '投票失败')
         if (result.error === '未登录') {
           this.submitted = true
+          this.publishCurrentPollState()
         } else if (this.isAlreadyVotedError(result.error)) {
           // 服务端拒绝重复投票（换设备/清数据后本地记录丢失）：同样标记已投
           this.submitted = true
           this.selectedIds = []
           appStore.markPollVoted(appStore.auth.uid, String(submitTid))
+          this.publishCurrentPollState()
         }
       }
     }).catch((e: Error) => {
@@ -450,13 +504,6 @@ export struct PostPoll {
         } else if (!this.isActive()) {
           Row() {
             Text('投票已结束')
-              .fontSize(11)
-              .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
-          }
-          .margin({ top: 8 })
-        } else if (this.interactionsReadOnly && this.voteData.type === 0) {
-          Row() {
-            Text('引用弹窗内投票为只读，请前往原帖操作')
               .fontSize(11)
               .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
           }

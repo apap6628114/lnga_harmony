@@ -92,6 +92,14 @@ import { injectQuoteContent } from '../common/utils/QuoteInjection'
 import { HoldingHandMonitor, HoldingHandStatus } from '../common/managers/HoldingHandMonitor'
 import { UIMaterialManager } from '../common/managers/UIMaterialManager'
 import { TitleScrollEffect } from '../common/utils/TitleScrollEffect'
+import { bumpAppStorageVersion } from '../common/utils/AppStorageVersion'
+import {
+  clearAllVoteSnapshots,
+  publishVoteSnapshot,
+  readVoteSnapshot,
+  THREAD_VOTE_VERSION_KEY,
+  VoteSnapshot
+} from '../common/utils/VoteSync'
 import { ThreadTreeGuidePolicy } from '../common/utils/ThreadTreeGuidePolicy'
 import { resolveArchiveStartPage } from '../common/utils/SavedThreadPageUtils'
 import {
@@ -896,6 +904,7 @@ export struct ThreadPanel {
   }
 
   private async loadPersistedVotes(): Promise<void> {
+    clearAllVoteSnapshots()
     if (!appStore.auth.isAuthenticated) return
     const result = await appStore.loadVoteRecord(appStore.auth.uid, this.threadTid)
     this.votedUpPids = result[0]
@@ -1863,6 +1872,7 @@ export struct ThreadPanel {
   private async loadPosts(targetPage: number, mode: ThreadLoadMode): Promise<void> {
     if (mode === ThreadLoadMode.REPLACE) {
       this.invalidateRefresh()
+      clearAllVoteSnapshots()
       this.opening++
       this.resumeSpace = 0
       this.settling = false
@@ -2953,7 +2963,33 @@ export struct ThreadPanel {
       const isDown: boolean = downPids.has(pidKey)
       const scoreDelta: number = (isUp ? 1 : 0) - (wasUp ? 1 : 0)
       const score2Delta: number = (isDown ? 1 : 0) - (wasDown ? 1 : 0)
-      this.mgr.updateVoteScore(post.pid, scoreDelta, score2Delta)
+      const postIndex: number = this.mgr.findPostIndex(post.pid)
+      let baseScore: number = post.score
+      let baseScore2: number = post.score_2
+      if (postIndex >= 0) {
+        baseScore = this.mgr.posts[postIndex].score
+        baseScore2 = this.mgr.posts[postIndex].score_2
+      } else {
+        const snapshot: VoteSnapshot | undefined = readVoteSnapshot(appStore.auth.uid, post.pid)
+        if (snapshot !== undefined) {
+          baseScore = snapshot.score
+          baseScore2 = snapshot.score2
+        }
+      }
+      let nextScore: number = baseScore + scoreDelta
+      let nextScore2: number = baseScore2 + score2Delta
+      if (postIndex >= 0) {
+        const updatedIndex: number = this.mgr.updateVoteScore(post.pid, scoreDelta, score2Delta)
+        if (updatedIndex >= 0) {
+          nextScore = this.mgr.posts[updatedIndex].score
+          nextScore2 = this.mgr.posts[updatedIndex].score_2
+        }
+      }
+      /* 页面列表、引用弹窗共享投票快照与分数：弹窗展示的楼层可能不在页面窗口内，
+         因此以快照/窗口真源计算绝对分数后广播，避免各实例局部乐观状态分叉。 */
+      this.quoteDialogStack.syncVote(post.pid, nextScore, nextScore2)
+      publishVoteSnapshot(appStore.auth.uid, post.pid, isUp, isDown, nextScore, nextScore2)
+      bumpAppStorageVersion(THREAD_VOTE_VERSION_KEY)
       if (result.message.length > 0) {
         appStore.showToast(result.message)
       }
@@ -3011,7 +3047,7 @@ export struct ThreadPanel {
       builder: QuotedFloorDialog({
         layerId: layerId,
         load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, saved, archiveStartPage),
-        renderPost: (post: PostInfo): void => { this.postItem(post, true, true) },
+        renderPost: (post: PostInfo): void => { this.postItem(post, true) },
         postSync: postSync
       }),
       alignment: DialogAlignment.Center,
@@ -3079,14 +3115,12 @@ export struct ThreadPanel {
    *
    * @param post - 楼层
    * @param materialSurface - 是否位于系统材质弹窗内容层（由引用弹窗传入）
-   * @param interactionsReadOnly - 是否只读展示互动（引用弹窗内禁用点赞/踩/投票提交）
    */
   @Builder
-  postItem(post: PostInfo, materialSurface: boolean = false, interactionsReadOnly: boolean = false) {
+  postItem(post: PostInfo, materialSurface: boolean = false) {
     PostItem({
       post: post,
       materialSurface: materialSurface,
-      interactionsReadOnly: interactionsReadOnly,
       isVotedUp: this.votedUpPids.has(String(post.pid)),
       isVotedDown: this.votedDownPids.has(String(post.pid)),
       holdingHand: this.holdingStatus,

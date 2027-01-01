@@ -1,6 +1,8 @@
 import { AppColors } from '../../constants/Constants'
 import { PostInfo } from '../../../model/PostInfo'
 import { VoteResult } from '../../../model/NgaApiResults'
+import { appStore } from '../../../store/AppStore'
+import { readVoteSnapshot, VoteSnapshot } from '../../utils/VoteSync'
 import { PostMaterialTokens } from './PostMaterialTokens'
 
 /**
@@ -16,12 +18,12 @@ export struct PostVoteBar {
   @Prop post: PostInfo = new PostInfo()
   /** 是否位于系统材质弹窗内容层。 */
   @Prop materialSurface: boolean = false
-  /** 是否只读展示（引用弹窗内禁用点赞/踩，避免与页面实例的乐观状态分叉）。 */
-  @Prop interactionsReadOnly: boolean = false
+  /** 投票状态广播版本号：任意实例投票成功后触发本动作栏按共享快照同步。 */
+  @StorageProp('threadVoteVersion') @Watch('onVoteVersionChange') private threadVoteVersion: number = 0
   /** 是否已点赞（用于动作栏首次挂载时初始化局部状态） */
-  @Prop isVotedUp: boolean = false
+  @Prop @Watch('onVotedFlagChange') isVotedUp: boolean = false
   /** 是否已踩（用于动作栏首次挂载时初始化局部状态） */
-  @Prop isVotedDown: boolean = false
+  @Prop @Watch('onVotedFlagChange') isVotedDown: boolean = false
   /** 握姿：0=右手布局，1=左手布局（动作按钮靠左） */
   @Prop holdingHand: number = 0
   /** 是否为本人的帖子（决定是否显示编辑按钮） */
@@ -38,6 +40,8 @@ export struct PostVoteBar {
   @State private displayVotedDown: boolean = false
   /** 是否正在等待投票接口返回，防止同一楼层重复提交。 */
   @State private voteSubmitting: boolean = false
+  /** 最近一次已应用的投票快照序号：只应用更新的跨实例投票结果。 */
+  private lastAppliedVoteSerial: number = 0
   /** 投票回调，value=1 为赞，-1 为踩；返回服务端最终状态供动作栏局部刷新。 */
   onVote: (post: PostInfo, value: number) => Promise<VoteResult> = async (_post: PostInfo, _value: number): Promise<VoteResult> => {
     const result: VoteResult = new VoteResult()
@@ -75,8 +79,52 @@ export struct PostVoteBar {
     if (this.voteSubmitting) {
       return
     }
+    const snapshot: VoteSnapshot | undefined = readVoteSnapshot(appStore.auth.uid, this.post.pid)
+    if (snapshot !== undefined) {
+      this.displayScore = snapshot.score
+      this.displayScore2 = snapshot.score2
+      this.displayVotedUp = snapshot.votedUp
+      this.displayVotedDown = snapshot.votedDown
+      this.lastAppliedVoteSerial = snapshot.serial
+      return
+    }
+    this.lastAppliedVoteSerial = 0
     this.displayScore = this.post.score
     this.displayScore2 = this.post.score_2
+    this.displayVotedUp = this.isVotedUp
+    this.displayVotedDown = this.isVotedDown
+  }
+
+  /**
+   * 其他实例（页面列表 / 引用弹窗 / 其他弹窗）完成投票后按共享快照同步本动作栏。
+   *
+   * 通过 `@StorageProp` 版本号触发：只在快照序号前进时应用，避免无关楼层的投票
+   * 或旧快照覆盖当前乐观状态。
+   */
+  private onVoteVersionChange(): void {
+    const snapshot: VoteSnapshot | undefined = readVoteSnapshot(appStore.auth.uid, this.post.pid)
+    if (snapshot === undefined || snapshot.serial <= this.lastAppliedVoteSerial) {
+      return
+    }
+    this.displayScore = snapshot.score
+    this.displayScore2 = snapshot.score2
+    this.displayVotedUp = snapshot.votedUp
+    this.displayVotedDown = snapshot.votedDown
+    this.lastAppliedVoteSerial = snapshot.serial
+  }
+
+  /**
+   * 父层投票标记变化时同步点亮状态（不覆盖局部/快照分数，避免旧的 @Prop post.score 回退）。
+   *
+   * 本会话已有共享快照时由版本广播统一同步；无快照时用于异步加载历史投票记录后补显示。
+   */
+  private onVotedFlagChange(): void {
+    if (this.voteSubmitting) {
+      return
+    }
+    if (readVoteSnapshot(appStore.auth.uid, this.post.pid) !== undefined) {
+      return
+    }
     this.displayVotedUp = this.isVotedUp
     this.displayVotedDown = this.isVotedDown
   }
@@ -87,8 +135,7 @@ export struct PostVoteBar {
    * @param value - 1 表示点赞，-1 表示点踩
    */
   private submitVote(value: number): void {
-    // 只读承载面（引用弹窗）不发起投票请求；同时作为 .enabled(false) 之外的兜底保护。
-    if (this.interactionsReadOnly || this.voteSubmitting) {
+    if (this.voteSubmitting) {
       return
     }
     const requestPid: number = this.post.pid
@@ -256,9 +303,7 @@ export struct PostVoteBar {
             .borderRadius(6)
             .margin({ left: 6 })
             .alignItems(VerticalAlign.Center)
-            .onClick(() => this.submitVote(-1))
-            .enabled(!this.interactionsReadOnly)
-            .opacity(this.interactionsReadOnly ? 0.55 : 1)
+             .onClick(() => this.submitVote(-1))
 
             Row() {
               Image($r('app.media.icon_thumb_up'))
@@ -276,8 +321,6 @@ export struct PostVoteBar {
             .margin({ left: 6 })
             .alignItems(VerticalAlign.Center)
             .onClick(() => this.submitVote(1))
-            .enabled(!this.interactionsReadOnly)
-            .opacity(this.interactionsReadOnly ? 0.55 : 1)
           }
           .alignItems(VerticalAlign.Center)
            .transition(TransitionEffect.OPACITY)
@@ -302,8 +345,6 @@ export struct PostVoteBar {
           .borderRadius(6)
           .alignItems(VerticalAlign.Center)
           .onClick(() => this.submitVote(1))
-          .enabled(!this.interactionsReadOnly)
-          .opacity(this.interactionsReadOnly ? 0.55 : 1)
 
           Row() {
             Image($r('app.media.icon_thumb_down'))
@@ -321,8 +362,6 @@ export struct PostVoteBar {
           .margin({ left: 6 })
           .alignItems(VerticalAlign.Center)
           .onClick(() => this.submitVote(-1))
-          .enabled(!this.interactionsReadOnly)
-          .opacity(this.interactionsReadOnly ? 0.55 : 1)
 
           Row() {
             Image($r('app.media.icon_reply'))
