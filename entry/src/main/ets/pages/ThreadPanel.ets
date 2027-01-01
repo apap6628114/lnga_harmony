@@ -2464,6 +2464,17 @@ export struct ThreadPanel {
             this.mgr.loadedPageStart, this.mgr.loadedPageEnd, result.posts.length, generation
           )
         }
+        if (type === ReplyType.EDIT && this.lastEditSnapshot !== null) {
+          /* 编辑静默刷新返回服务端正文：若与乐观更新后的正文不一致（服务端归一化），
+             再同步一次仍打开的引用弹窗；旧缓存被 protectedContent 挡下时两者相等、无需重建。 */
+          const editedIndex: number = this.mgr.findPostIndex(this.lastEditSnapshot.pid)
+          if (editedIndex >= 0) {
+            const editedPost: PostInfo = this.mgr.posts[editedIndex]
+            if (editedPost.content !== this.lastEditSnapshot.newContent) {
+              this.quoteDialogStack.syncPost(editedPost)
+            }
+          }
+        }
         logger.info(
           'reply-silent-merge tid=%{public}s page=%{public}d total=%{public}d updated=%{public}d ' +
             'appended=%{public}d gen=%{public}d',

@@ -2349,6 +2349,19 @@ export struct ThreadTreePanel {
     const guardContent: string = isEdit ? ctx.text.replace(/\n/g, '<br/>') : ''
     const merged: LocalMergeResult = mergeTreePage(this.allPosts, result.posts, guardPid, guardContent)
     this.allPosts = merged.posts
+    if (isEdit && guardPid > 0) {
+      /* 服务端确认的正文若与乐观更新不同（归一化），同步给仍打开的引用弹窗。 */
+      let editedPost: PostInfo | null = null
+      for (let i: number = 0; i < this.allPosts.length; i++) {
+        if (this.allPosts[i].pid === guardPid) {
+          editedPost = this.allPosts[i]
+          break
+        }
+      }
+      if (editedPost !== null && editedPost.content !== guardContent) {
+        this.quoteDialogStack.syncPost(editedPost)
+      }
+    }
     // 拷贝后写：this.pageByPid 可能直接指向抓取服务/缓存的 Map，原地 set 会污染它们
     const nextPageByPid: Map<number, number> = new Map<number, number>()
     this.pageByPid.forEach((value: number, pid: number): void => {
