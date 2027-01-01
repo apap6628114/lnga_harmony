@@ -44,8 +44,15 @@ export class DisplaySettings {
     this.ctx.persist()
   }
 
+  setManualLeft(left: boolean): void {
+    this.ctx.state.manualLeft = left
+    this.ctx.persist()
+    AppStorage.setOrCreate('manualGripSide', left ? 1 : 2)
+  }
+
   setSmartGrip(enabled: boolean): void {
     this.ctx.state.smartGrip = enabled
+    AppStorage.setOrCreate('manualGripSide', enabled ? 0 : (this.ctx.state.manualLeft ? 1 : 2))
     this.ctx.persist()
   }
 
@@ -118,6 +125,8 @@ export class DisplaySettings {
     if (saved.domainIndex) this.ctx.state.domainIndex = saved.domainIndex
     if (saved.holdingHand !== undefined) this.ctx.state.holdingHand = saved.holdingHand
     if (saved.smartGrip !== undefined) this.ctx.state.smartGrip = saved.smartGrip
+    this.ctx.state.manualLeft = saved.manualLeft ?? (saved.holdingHand === 1)
+    AppStorage.setOrCreate('manualGripSide', this.ctx.state.smartGrip ? 0 : (this.ctx.state.manualLeft ? 1 : 2))
     if (saved.showSignature !== undefined) {
       this.ctx.state.showSignature = saved.showSignature
     }

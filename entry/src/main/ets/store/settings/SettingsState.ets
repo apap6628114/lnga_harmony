@@ -29,6 +29,7 @@ export class SettingsState {
   lastCheckinDate: string = ''
   notes: UserNoteEntry[] = []
   holdingHand: number = 2
+  manualLeft: boolean = false
   smartGrip: boolean = true
   showSignature: boolean = true
   ttsPerson: number = 13

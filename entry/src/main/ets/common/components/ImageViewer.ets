@@ -63,6 +63,7 @@ export struct ImageViewer {
    * {@link holdingMonitor} 实时更新——查看器是全屏模态，独立于下方页面，
    * 因此自己持有监听而不依赖父组件透传。
    */
+  @StorageProp('manualGripSide') private manualGripSide: number = 0
   @State private holdingStatus: HoldingHandStatus = appStore.settings.holdingHand as HoldingHandStatus
 
   private isPageAnimating: boolean = false
@@ -143,7 +144,7 @@ export struct ImageViewer {
    * @returns 左手握持时为 true
    */
   private isLeftHandLayout(): boolean {
-    return this.holdingStatus === HoldingHandStatus.LEFT_HAND_HELD
+    return (this.manualGripSide || this.holdingStatus) === HoldingHandStatus.LEFT_HAND_HELD
   }
 
   /**

@@ -60,6 +60,7 @@ export struct SettingsPanel {
    * 不能只写日志（设计文档 §5.5）。
    */
   @StorageProp('migrationStatus') migrationStatus: string = ''
+  @State private gripEnabled: boolean = appStore.settings.smartGrip
   @State cacheSizeText: string = ''
   @State clearingCache: boolean = false
   @State imageStrategyBadge: string = '始终加载'
@@ -784,11 +785,20 @@ export struct SettingsPanel {
   deviceContent() {
     SettingToggleRow({
       iconRes: $r('app.media.settings_smart_grip'), iconColor: SettingsIconColors.smartGrip, label: '智感握姿',
-      isOn: appStore.settings.smartGrip,
+      isOn: this.gripEnabled,
       onChange: (v: boolean) => {
+        this.gripEnabled = v
         appStore.settingsStore.setSmartGrip(v)
       }
     })
+    SettingGroupDivider()
+    SettingToggleRow({
+      iconRes: $r('app.media.settings_smart_grip'), iconColor: SettingsIconColors.smartGrip,
+      label: '功能键靠左', isOn: appStore.settings.manualLeft,
+      onChange: (left: boolean): void => appStore.settingsStore.setManualLeft(left)
+    })
+      .enabled(!this.gripEnabled)
+      .opacity(this.gripEnabled ? 0.4 : 1)
 
     SettingGroupDivider()
 
