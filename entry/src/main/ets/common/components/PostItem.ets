@@ -1,4 +1,3 @@
-import { AppColors } from '../constants/Constants'
 import { parseAlterinfoTs, formatTimestampCST } from '../utils/Utils'
 import { resolveFloorSubject } from '../utils/ThreadTreeBuilder'
 import { getCachedBBNodes } from '../../parser/bbcode/BBCodeCache'
@@ -13,6 +12,7 @@ import { PostPoll } from './post-item/PostPoll'
 import { PostComments } from './post-item/PostComments'
 import { HotRepliesSection } from './post-item/HotRepliesSection'
 import { appStore } from '../../store/AppStore'
+import { PostMaterialTokens } from './post-item/PostMaterialTokens'
 
 /**
  * 帖子卡片组件（编排层）。
@@ -82,6 +82,8 @@ export struct PostItem {
   @Prop displayContent: string = ''
   /** 是否渲染正文块（树模式剥离引用区后无正文时传 false，避免留下空行）。 */
   @Prop showContent: boolean = true
+  /** 是否位于系统材质弹窗内容层：前景/中性底改用系统自适应资源。 */
+  @Prop materialSurface: boolean = false
 
   aboutToReuse(params: Record<string, Object>): void {
     /* 列表复用同一楼层实例前收掉正文选区，避免旧楼选区跟到新内容上。 */
@@ -104,17 +106,18 @@ export struct PostItem {
         PostItemHeader({
           post: this.post,
           isTopicAuthor: this.isTopicAuthor,
+          materialSurface: this.materialSurface,
           onProfileClick: this.onProfileClick,
         })
 
         if (this.isPostBlacklisted()) {
-          Text('该用户已被屏蔽').fontSize(14).fontColor(AppColors.textTertiary)
+          Text('该用户已被屏蔽').fontSize(14).fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
             .margin({ top: 16 }).width('100%').textAlign(TextAlign.Center).padding({ top: 20, bottom: 20 })
         } else {
           Row() {
-            Text(this.post.postdatetimestamp > 0 ? formatTimestampCST(this.post.postdatetimestamp) : this.post.postdate).fontSize(11).fontColor(AppColors.textTertiary)
+            Text(this.post.postdatetimestamp > 0 ? formatTimestampCST(this.post.postdatetimestamp) : this.post.postdate).fontSize(11).fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
             if (this.post.alterinfo && this.post.alterinfo.length > 0) {
-              Text(this.getEditTimeDisplay()).fontSize(11).fontColor(AppColors.textTertiary)
+              Text(this.getEditTimeDisplay()).fontSize(11).fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
             }
           }.margin({ top: 12 })
 
@@ -122,7 +125,7 @@ export struct PostItem {
             Text(this.resolveSubjectText())
               .fontSize(15)
               .fontWeight(FontWeight.Medium)
-              .fontColor(AppColors.textPrimary)
+              .fontColor(PostMaterialTokens.textPrimary(this.materialSurface))
               .lineHeight(21)
               .width('100%')
               .margin({ top: 10 })
@@ -136,12 +139,14 @@ export struct PostItem {
               nodes: getCachedBBNodes(this.resolveDisplayContent()),
               onImageClick: this.onImageClick,
               onLinkClick: this.onLinkClick,
+              materialSurface: this.materialSurface,
             }).width('100%').margin({ top: 12 })
           }
 
           if (this.post.attachs.length > 0) {
             PostAttachments({
               post: this.post,
+              materialSurface: this.materialSurface,
               onImageClick: this.onImageClick,
             })
           }
@@ -150,9 +155,9 @@ export struct PostItem {
             Column() {
               Row() {
                 Text('签名')
-                  .fontSize(10).fontColor(AppColors.textTertiary)
+                  .fontSize(10).fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
                 Image($r('app.media.icon_chevron_down'))
-                  .width(12).height(12).fillColor(AppColors.textTertiary)
+                  .width(12).height(12).fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
                   .rotate({ angle: this.sigExpanded ? 180 : 0 })
                   .margin({ left: 2 })
               }
@@ -165,6 +170,7 @@ export struct PostItem {
                     nodes: getCachedBBNodes(this.post.signature),
                     onImageClick: this.onImageClick,
                     onLinkClick: this.onLinkClick,
+                    materialSurface: this.materialSurface,
                     hideFailedImages: true,
                   })
                 }
@@ -172,7 +178,7 @@ export struct PostItem {
               } else {
                 Text(this.getSignaturePreview())
                   .fontSize(12)
-                  .fontColor(AppColors.textSecondary)
+                  .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
                   .lineHeight(20)
                   .maxLines(4)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -185,11 +191,12 @@ export struct PostItem {
             .alignItems(HorizontalAlign.Start)
             .margin({ top: 12 })
             .padding({ left: 10, top: 4, bottom: 4 })
-            .border({ width: { left: 2 }, color: AppColors.separator })
+            .border({ width: { left: 2 }, color: PostMaterialTokens.divider(this.materialSurface) })
           }
 
           PostVoteBar({
             post: this.post,
+            materialSurface: this.materialSurface,
             isVotedUp: this.isVotedUp,
             isVotedDown: this.isVotedDown,
             holdingHand: this.holdingHand,
@@ -205,12 +212,13 @@ export struct PostItem {
 
         // 投票属于主题而非作者，主楼作者被屏蔽时仍应可投（官方 votec0 独立于正文渲染）
         if (this.post.vote.length > 0) {
-          PostPoll({ post: this.post })
+          PostPoll({ post: this.post, materialSurface: this.materialSurface })
         }
 
         if (this.post.comments.length > 0) {
           PostComments({
             post: this.post,
+            materialSurface: this.materialSurface,
             onImageClick: this.onImageClick,
             onLinkClick: this.onLinkClick,
             onProfileClick: this.onProfileClick,
@@ -220,6 +228,7 @@ export struct PostItem {
         if (this.post.hotReplies.length > 0) {
           HotRepliesSection({
             post: this.post,
+            materialSurface: this.materialSurface,
             onImageClick: this.onImageClick,
             onLinkClick: this.onLinkClick,
             onProfileClick: this.onProfileClick,

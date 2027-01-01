@@ -52,6 +52,7 @@ export class SettingsState {
    * 不写回本字段。持久化为字符串（与 `threadNavMode` 同构）。
    */
   threadRenderMode: string = ThreadRenderMode.LIST
+  quoteDialogEnabled: boolean = false
   /** 预加载页数（0=关闭，1~5=向前预加载 N 页） */
   prefetchPageCount: number = 1
   /** 记录帖子阅读进度：开启后保存最近阅读位置，下次进入帖子时自动恢复 */

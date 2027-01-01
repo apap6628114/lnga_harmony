@@ -7,6 +7,7 @@ import { PostInfo } from '../../../model/PostInfo'
 import { BBNode, BBNodeType } from '../../../model/BBCodeNode'
 import { appStore } from '../../../store/AppStore'
 import { stripCommentReplyHeader } from '../../utils/QuoteInjection'
+import { PostMaterialTokens } from './PostMaterialTokens'
 
 /**
  * 过滤掉指定类型的 BBCode 节点（递归处理子节点），并清理开头的空文本节点。
@@ -64,6 +65,8 @@ function filterBBTags(nodes: BBNode[], skipTypes: BBNodeType[]): BBNode[] {
 export struct PostComments {
   /** 所属帖子信息（@Prop 值拷贝），评论来自 post.comments */
   @Prop post: PostInfo = new PostInfo()
+  /** 是否位于系统材质弹窗内容层。 */
+  @Prop materialSurface: boolean = false
   /** 图片点击回调 */
   onImageClick: (urls: string[], index: number) => void = (_urls: string[], _index: number) => {}
   /** 链接点击回调 */
@@ -149,7 +152,7 @@ export struct PostComments {
               })
 
             Column() {
-              AnonymousName({ author: c.author, isAnonymous: c.isanonymous, fontSize: 12, normalColor: AppColors.primary, isMuted: c.isMuted, copyable: true })
+              AnonymousName({ author: c.author, isAnonymous: c.isanonymous, fontSize: 12, normalColor: AppColors.primary, mutedColor: PostMaterialTokens.textTertiary(this.materialSurface), isMuted: c.isMuted, copyable: true })
               if (appStore.settingsStore.getNote(String(c.authorid)).length > 0) {
                 Text('(' + appStore.settingsStore.getNote(String(c.authorid)) + ')')
                   .fontSize(10).fontColor(AppColors.warning)
@@ -168,14 +171,14 @@ export struct PostComments {
             // 左上角尖角：顶端平齐，顶点向左上方指向头像
             Polygon({ width: 8, height: 8 })
               .points([[0, 0], [8, 0], [8, 8]])
-              .fill(AppColors.bgSecondary)
+              .fill(PostMaterialTokens.surfaceSecondary(this.materialSurface))
 
             // 气泡右侧内容框
             Column() {
               if (this.isCommentBlacklisted(c)) {
                 Text('该用户已被屏蔽')
                   .fontSize(13)
-                  .fontColor(AppColors.textTertiary)
+                  .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
                   .width('100%')
                   .textAlign(TextAlign.Center)
               } else {
@@ -183,12 +186,13 @@ export struct PostComments {
                   nodes: this.commentNodes(c),
                   onImageClick: this.onImageClick,
                   onLinkClick: this.onLinkClick,
+                  materialSurface: this.materialSurface,
                 }).width('100%')
               }
             }
             .layoutWeight(1)
             .padding({ top: 6, bottom: 6, left: 10, right: 10 })
-            .backgroundColor(AppColors.bgSecondary)
+            .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
             .borderRadius({ topRight: 8, bottomLeft: 8, bottomRight: 8 })
           }
           .width('100%')

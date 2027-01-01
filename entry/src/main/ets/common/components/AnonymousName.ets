@@ -8,6 +8,8 @@ export struct AnonymousName {
   @Prop isAnonymous: boolean = false
   @Prop fontSize: number = 14
   @Prop normalColor: ResourceColor = AppColors.textTertiary
+  /** 匿名/匿名标识的弱化色；系统材质弹窗内传自适应次要前景。 */
+  @Prop mutedColor: ResourceColor = AppColors.textTertiary
   /** 是否处于禁言状态（服务端 mute_time / buffs 105 判定），渲染「禁言中」红色徽章 */
   @Prop isMuted: boolean = false
   /**
@@ -23,14 +25,14 @@ export struct AnonymousName {
     Row() {
       Text(this.isAnonymous ? decodeAnonymousName(this.author) : unescapeHtml(this.author))
         .fontSize(this.fontSize)
-        .fontColor(this.isAnonymous ? AppColors.textTertiary : this.normalColor)
+        .fontColor(this.isAnonymous ? this.mutedColor : this.normalColor)
         .fontWeight(FontWeight.Medium)
         .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
         .draggable(false)
       if (this.isAnonymous) {
         Text('(匿名)')
           .fontSize(Math.max(10, this.fontSize - 3))
-          .fontColor(AppColors.textTertiary)
+          .fontColor(this.mutedColor)
           .margin({ left: 4 })
       }
       if (this.isMuted) {

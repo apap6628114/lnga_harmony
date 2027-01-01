@@ -33,6 +33,21 @@ export interface NavBarMenuItem {
   action: () => void
 }
 
+@CustomDialog
+struct FullThreadTitle {
+  controller?: CustomDialogController
+  subject: string = ''
+
+  build() {
+    Scroll() {
+      Text(this.subject).fontSize(19).fontWeight(FontWeight.Medium).lineHeight(29)
+        .fontColor(UIMaterialManager.adaptiveForeground)
+        .copyOption(CopyOptions.LocalDevice).draggable(false)
+        .width('100%').padding(24)
+    }.width('100%').constraintSize({ maxHeight: '70%' }).scrollBar(BarState.Off)
+  }
+}
+
 /**
  * 面板通用标题栏。
  *
@@ -67,6 +82,37 @@ export struct PanelNavBar {
   onBack?: () => void
   /** 是否显示返回按钮。 */
   @Prop showBack: boolean = true
+  @Prop expandableTitle: boolean = false
+  /** 当前标题弹窗控制器：由标题栏持有，重复打开/组件销毁时可主动关闭。 */
+  private titleDialogController?: CustomDialogController
+  /** 标题弹窗代次：避免旧弹窗的 cancel 回调清掉新控制器。 */
+  private titleDialogGeneration: number = 0
+
+  aboutToDisappear(): void {
+    this.titleDialogController?.close()
+    this.titleDialogController = undefined
+  }
+
+  private showTitle(): void {
+    this.titleDialogController?.close()
+    this.titleDialogController = undefined
+    const generation: number = this.titleDialogGeneration + 1
+    this.titleDialogGeneration = generation
+    const controller: CustomDialogController = new CustomDialogController({
+      builder: FullThreadTitle({ subject: this.title }),
+      alignment: DialogAlignment.Center, width: '90%', cornerRadius: 24, autoCancel: true,
+      backgroundColor: Color.Transparent, maskColor: UIMaterialManager.scrim,
+      systemMaterial: UIMaterialManager.dialogMaterial,
+      cancel: (): void => {
+        if (this.titleDialogGeneration === generation) {
+          this.titleDialogController = undefined
+        }
+      }
+    })
+    this.titleDialogController = controller
+    controller.open()
+  }
+
   /** 主右侧图标点击操作。 */
   onRightClick?: () => void
   /** 主右侧图标。 */
@@ -391,6 +437,7 @@ export struct PanelNavBar {
         Text(this.title).fontSize(17).fontWeight(FontWeight.Bold).layoutWeight(1)
           .fontColor(AppColors.textPrimary)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .onClick(this.expandableTitle ? (): void => this.showTitle() : undefined)
 
         if (this.rightIcon || this.secondaryRightIcon) {
           Row({ space: TITLE_ACTION_BUTTON_GAP }) {

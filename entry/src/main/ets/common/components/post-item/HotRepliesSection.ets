@@ -5,6 +5,7 @@ import { getCachedBBNodes } from '../../../parser/bbcode/BBCodeCache'
 import { BBCodeContentView } from '../BBCodeContentView'
 import { PostInfo } from '../../../model/PostInfo'
 import { appStore } from '../../../store/AppStore'
+import { PostMaterialTokens } from './PostMaterialTokens'
 
 /**
  * 热点回复区子组件。
@@ -18,6 +19,8 @@ import { appStore } from '../../../store/AppStore'
 export struct HotRepliesSection {
   /** 所属帖子信息（@Prop 值拷贝），热点回复来自 post.hotReplies */
   @Prop post: PostInfo = new PostInfo()
+  /** 是否位于系统材质弹窗内容层。 */
+  @Prop materialSurface: boolean = false
   /** 图片点击回调 */
   onImageClick: (urls: string[], index: number) => void = (_urls: string[], _index: number) => {}
   /** 链接点击回调 */
@@ -43,7 +46,7 @@ export struct HotRepliesSection {
     Column() {
       Text('热门回复')
         .fontSize(12)
-        .fontColor(AppColors.textSecondary)
+        .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
         .width('100%')
 
       ForEach(this.post.hotReplies, (r: PostInfo) => {
@@ -63,7 +66,7 @@ export struct HotRepliesSection {
               })
 
             Column() {
-              AnonymousName({ author: r.author, isAnonymous: r.isanonymous, fontSize: 12, normalColor: AppColors.primary, isMuted: r.isMuted, copyable: true })
+              AnonymousName({ author: r.author, isAnonymous: r.isanonymous, fontSize: 12, normalColor: AppColors.primary, mutedColor: PostMaterialTokens.textTertiary(this.materialSurface), isMuted: r.isMuted, copyable: true })
               if (appStore.settingsStore.getNote(String(r.authorid)).length > 0) {
                 Text('(' + appStore.settingsStore.getNote(String(r.authorid)) + ')')
                   .fontSize(10).fontColor(AppColors.warning)
@@ -85,7 +88,7 @@ export struct HotRepliesSection {
 
             Text('#' + String(r.lou))
               .fontSize(11)
-              .fontColor(AppColors.textTertiary)
+              .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
               .margin({ left: 6 })
           }
           .width('100%')
@@ -96,14 +99,14 @@ export struct HotRepliesSection {
             // 左上角尖角：顶端平齐，顶点向左上方指向头像
             Polygon({ width: 8, height: 8 })
               .points([[0, 0], [8, 0], [8, 8]])
-              .fill(AppColors.bgSecondary)
+              .fill(PostMaterialTokens.surfaceSecondary(this.materialSurface))
 
             // 气泡右侧内容框
             Column() {
               if (this.isReplyBlacklisted(r)) {
                 Text('该用户已被屏蔽')
                   .fontSize(13)
-                  .fontColor(AppColors.textTertiary)
+                  .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
                   .width('100%')
                   .textAlign(TextAlign.Center)
               } else {
@@ -111,12 +114,13 @@ export struct HotRepliesSection {
                   nodes: getCachedBBNodes(r.content),
                   onImageClick: this.onImageClick,
                   onLinkClick: this.onLinkClick,
+                  materialSurface: this.materialSurface,
                 }).width('100%')
               }
             }
             .layoutWeight(1)
             .padding({ top: 6, bottom: 6, left: 10, right: 10 })
-            .backgroundColor(AppColors.bgSecondary)
+            .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
             .borderRadius({ topRight: 8, bottomLeft: 8, bottomRight: 8 })
           }
           .width('100%')
