@@ -5,7 +5,7 @@ import { common, Context } from '@kit.AbilityKit'
 import { taskpool } from '@kit.ArkTS'
 
 import { appStore } from '../store/AppStore'
-import { QuoteDialogStack, QuotedFloorDialogRequest, openQuotedFloorDialog,
+import { QuoteDialogStack, QuotedFloorDialog, QuoteDialogPostSync, readQuotedFloor,
   isInPageProfileLink } from '../common/dialogs/QuotedFloorDialog'
 import {
   AiAgentPreset,
@@ -3003,10 +3003,28 @@ export struct ThreadPanel {
         archiveStartPage = resolveArchiveStartPage(archive.startPage)
       }
     }
-    openQuotedFloorDialog(this.quoteDialogStack, new QuotedFloorDialogRequest(
-      tid, pid, page, known, saved, archiveStartPage,
-      (post: PostInfo): void => { this.postItem(post, true, true) }
-    ))
+    /* CustomDialogController 必须在本组件方法内构造（ArkUI 要求其处于 @Component 上下文；
+       放进普通函数会失去组件上下文导致 open() 无效）。全局弹窗栈、遮罩与自愈登记保留。 */
+    const layerId: number = this.quoteDialogStack.allocateId()
+    const postSync: QuoteDialogPostSync = new QuoteDialogPostSync()
+    const controller: CustomDialogController = new CustomDialogController({
+      builder: QuotedFloorDialog({
+        layerId: layerId,
+        load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, saved, archiveStartPage),
+        renderPost: (post: PostInfo): void => { this.postItem(post, true, true) },
+        postSync: postSync
+      }),
+      alignment: DialogAlignment.Center,
+      autoCancel: true,
+      width: '90%',
+      cornerRadius: 24,
+      backgroundColor: Color.Transparent,
+      maskColor: this.quoteDialogStack.maskColor(),
+      systemMaterial: UIMaterialManager.dialogMaterial,
+      cancel: (): void => { this.quoteDialogStack.remove(layerId) }
+    })
+    this.quoteDialogStack.register(layerId, controller, postSync)
+    controller.open()
   }
 
   private handleLinkClick(href: string, fromQuoteDialog: boolean = false): void {
