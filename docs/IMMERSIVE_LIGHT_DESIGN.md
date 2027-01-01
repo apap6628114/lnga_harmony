@@ -1200,9 +1200,10 @@ Release 清单内的组件（`Slider` / `Toggle` / `Select`）仍走通用属性
   不传 `onTap`，由子元素自己处理。
 - **交互归属的两种写法都成立，按"要不要 HDS 点击反馈"选**：内容不挂交互、由宿主 `onTap` 承担
   （拿到 HDS 页签项的点击反馈，见上表前两行）；或**一律不传宿主 `onTap`**、由内容节点持有
-  `onClick` / `bindMenu`（`PanelNavBar.iconPod` 选这条：与迁移前逐条等价，无障碍焦点与菜单锚点
+  `onClick` / `bindMenu`（普通返回按钮选这条：与迁移前逐条等价，无障碍焦点与菜单锚点
   都留在原来的节点语义上，代价是没有 HDS 的点击反馈）。**两种不能混用**——宿主 `onTap` 与
   子元素 `onClick` 同时存在即双触发。
+- 消息与菜单采用外层原生按钮，`HitTestMode.Block` 将触摸留在按钮本身。内部玻璃材质只参与显示。按钮保持 36vp 视图，响应区域扩展到 44vp。菜单直接绑定在按钮上，消息通过单个点击回调导航。
 - **自定义组件的尾随闭包后不能跟属性链**：`HdsMaterialHost({...}) { ... }.margin(...)` 会报
   `Declaration or statement expected`（`ThreadPanel` 因此把页码条与回复按钮的 8vp 间距从
   `.margin` 改成 `Row({ space: 8 })`）。内置组件（`Row` / `Column`）不受此限。

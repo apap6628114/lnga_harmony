@@ -2,6 +2,8 @@
  * NGA 版块 API - 版块分类、版块搜索、主题列表
  */
 
+import { taskpool } from '@kit.ArkTS';
+import { parseSubjectTask } from '../../parser/task/SubjectListTask';
 import { ngaClient, Cookies } from '../NgaClient';
 import { appStore } from '../../store/AppStore';
 import { parseForumCategories, parseForumSearch, parseWebForumSearch } from '../../parser/ForumParser';
@@ -25,6 +27,21 @@ import type { AppUserListEndpoint } from '../../parser/AppUserTopicParser';
 import { Logger, DOMAIN_SERVICE, formatError } from '../../common/utils/Logger';
 
 const logger = new Logger(DOMAIN_SERVICE, 'ForumApi')
+
+/** 将主题归一化、过滤和附件预览解析移出界面线程。任务调度失败时复用原响应。 */
+async function parseSubjectAsync(raw: Record<string, Object>, kind: string, page: number,
+  blacklist: Set<string>, keywords: string[], prefetch: boolean = false): Promise<TopicListInfo | null> {
+  try {
+    const task = new taskpool.Task(parseSubjectTask, raw, kind, page, Array.from(blacklist), keywords);
+    const priority = prefetch ? taskpool.Priority.LOW : taskpool.Priority.MEDIUM;
+    return await taskpool.execute(task, priority) as TopicListInfo | null;
+  } catch (error) {
+    logger.warn('主题列表后台解析失败，回退本地解析: %{public}s', formatError(error));
+    if (kind === 'hot') return parseHotSubjectList(raw, blacklist, keywords, page);
+    if (kind === 'topped') return parseToppedList(raw, blacklist, keywords, page);
+    return parseSubjectList(raw, blacklist, keywords, page);
+  }
+}
 
 // ============== 版块分类 ==============
 
@@ -293,7 +310,7 @@ async function getAppToppedTopicList(token: string, params: TopicListParams,
         params.topped, error);
       return null;
     }
-    const info: TopicListInfo | null = parseToppedList(raw, blacklist, keywords, 1);
+    const info: TopicListInfo | null = await parseSubjectAsync(raw, 'topped', 1, blacklist, keywords);
     if (info !== null) {
       return info;
     }
@@ -339,7 +356,7 @@ async function getAppHotTopicList(token: string, params: TopicListParams,
         params.fid, params.hotDays, error);
       return null;
     }
-    const info: TopicListInfo | null = parseHotSubjectList(raw, blacklist, keywords, 1);
+    const info: TopicListInfo | null = await parseSubjectAsync(raw, 'hot', 1, blacklist, keywords);
     if (info !== null) {
       return info;
     }
@@ -354,7 +371,7 @@ async function getAppHotTopicList(token: string, params: TopicListParams,
 
 export async function getTopicList(token: string, params: TopicListParams,
   blacklist: Set<string> = new Set(),
-  keywords: string[] = []): Promise<TopicListResult> {
+  keywords: string[] = [], prefetch: boolean = false): Promise<TopicListResult> {
   const result = new TopicListResult();
   const session = appStore.getSession(token);
   if (!session) {
@@ -451,7 +468,7 @@ export async function getTopicList(token: string, params: TopicListParams,
         params.fid, params.key, params.page, error);
     } else {
       const page: number = Number(params.page || '1') || 1;
-      const appInfo: TopicListInfo | null = parseSubjectList(raw, blacklist, keywords, page);
+      const appInfo: TopicListInfo | null = await parseSubjectAsync(raw, act, page, blacklist, keywords, prefetch);
       if (appInfo !== null) {
         result.data = appInfo;
         result.ok = true;

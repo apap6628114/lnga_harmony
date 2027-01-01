@@ -154,6 +154,7 @@ class TopicModeState {
 
 @Component
 export struct TopicListPanel {
+  @StorageProp('topicFontSize') boardFontSize: number = 15
   @Prop @Watch('onBoardChanged') boardFid: number = 0
   @Prop boardName: string = ''
   @Prop boardStid: string = ''
@@ -217,13 +218,6 @@ export struct TopicListPanel {
   /** 当前窗口宽度（vp）：半模态面板宽度按窗口收敛的依据（见 `SheetWidthConstants`）。 */
   @StorageProp('windowWidthVp') windowWidthVp: number = 0
   @StorageProp('statusBarHeight') statusBarHeight: number = 0
-  @StorageProp('unreadNotiCount') unreadNotiCount: number = 0
-  /** 未读私信通知数量（与通知/动态未读数合并展示在标题栏铃铛角标）。 */
-  @StorageProp('unreadMessageCount') unreadMessageCount: number = 0
-  /** 未读关注动态数量（与通知未读数合并展示在标题栏铃铛角标）。 */
-  @StorageProp('unreadActivityCount') unreadActivityCount: number = 0
-  /** 有未读更新的跟踪帖子数（同样并入标题栏铃铛角标）。 */
-  @StorageProp('unreadTrackCount') unreadTrackCount: number = 0
   @StorageProp('navBarHeight') navBarHeight: number = 0
   /** 标题栏渐变模糊与偏色的滚动联动进度。 */
   @State titleScrollEffectProgress: number = 0
@@ -1082,6 +1076,10 @@ export struct TopicListPanel {
     const favoriteFolderId: string = this.favor
     const authScope: AuthScope = AuthScope.capture(appStore.auth, 0)
     try {
+      // 首屏提交后先让出一次事件循环，避免在同一帧连续发起多页预取。
+      await new Promise<void>((resolve) => { setTimeout((): void => resolve(), 0) })
+      if (gen !== this.mgr.getGeneration() || this.favor !== favoriteFolderId ||
+        !authScope.isCurrent(appStore.auth, 0)) return
       const fetchResults: PrefetchPageResult[] = []
       const promises: Promise<void>[] = []
       for (let i = 0; i < pages.length; i++) {
@@ -1091,7 +1089,8 @@ export struct TopicListPanel {
             try {
               const params: TopicListParams = this.buildTopicParams(page)
               const result: TopicListResult = await withTimeout<TopicListResult>(
-                getTopicList(appStore.auth.token, params, appStore.settingsStore.getBlacklistIds(), appStore.settingsStore.getEnabledKeywords()), 10000
+                getTopicList(appStore.auth.token, params, appStore.settingsStore.getBlacklistIds(),
+                  appStore.settingsStore.getEnabledKeywords(), true), 10000
               )
               if (result.ok && result.data) {
                 const pr: PrefetchPageResult = new PrefetchPageResult()
@@ -1315,13 +1314,7 @@ export struct TopicListPanel {
         title: this.boardName,
         scrollEffectProgress: this.titleScrollEffectProgress,
         showBack: this.showBack,
-        rightIcon: this.canManageCurrentBoard() ? $r('app.media.icon_bell') : '',
-        rightIconBadge: this.canManageCurrentBoard()
-          ? this.unreadNotiCount + this.unreadMessageCount +
-            this.unreadActivityCount + this.unreadTrackCount : 0,
-        onRightClick: (): void => {
-          routerStore.navigateActivity(Screen.notifications())
-        },
+        showNotifications: this.canManageCurrentBoard(),
         secondaryRightIcon: this.canManageCurrentBoard() ? $r('app.media.icon_more') : '',
         // 菜单挂在**第二颗**按钮（更多）上，并由 PanelNavBar 内部渲染：折叠屏多列路由下，只有以
         // 那颗真实按钮为锚点，菜单才不会被算到窗口左侧。两参 bindMenu 下开合由系统持有，本组件
@@ -1569,14 +1562,14 @@ export struct TopicListPanel {
         ForEach(this.subBoards, (subBoard: SubBoard) => {
           ListItem() {
             Row() {
-              BoardIcon({ url: subBoard.boardHead, iconSize: 36, iconRadius: 8 })
+              BoardIcon({ url: subBoard.boardHead, iconSize: 36 * this.boardFontSize / 15, iconRadius: 8 })
                 .opacity(subBoard.checked ? 1 : SUB_BOARD_BLOCKED_ICON_OPACITY)
 
               Column() {
                 // 生效 / 屏蔽用「主 / 次两档系统前景 + 字重」区分，而不是三档应用色：
                 // 系统色阶随材质深浅色自适应，且带正确的 alpha 档位，在半透明背板上仍有对比余量。
                 Text(unescapeHtml(subBoard.name))
-                  .fontSize(15)
+                  .fontSize(this.boardFontSize)
                   .fontWeight(subBoard.checked ? FontWeight.Medium : FontWeight.Regular)
                   .fontColor(subBoard.checked
                     ? UIMaterialManager.adaptiveForeground
@@ -1586,7 +1579,7 @@ export struct TopicListPanel {
                   .width('100%')
                 if (subBoard.checked && subBoard.description.length > 0) {
                   Text(unescapeHtml(subBoard.description))
-                    .fontSize(12)
+                    .fontSize(12 * this.boardFontSize / 15)
                     .fontColor(UIMaterialManager.adaptiveSecondaryForeground)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
