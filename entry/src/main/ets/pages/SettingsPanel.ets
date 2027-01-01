@@ -644,10 +644,10 @@ export struct SettingsPanel {
   }
 
   /**
-   * 帖子楼层导航是否可调。
+   * 帖子楼层导航在当前默认样式下是否可调。
    *
-   * 两种默认阅读样式下都存在列表阅读消费路径（默认列表直接挂载；默认递进树可切换为列表阅读，
-   * 以 threadForceList 挂载同一 ThreadPanel），因此不再按默认 TREE 禁用。
+   * 递进树为默认样式时列表专属设置按原产品口径置灰（保存值保留）；逐帖「切换为列表阅读」
+   * 沿用已保存的导航值，设置页不在此处改写/清空它。
    *
    * @returns 是否可用
    */
@@ -656,9 +656,7 @@ export struct SettingsPanel {
   }
 
   /**
-   * 左右滑动翻页是否可调。
-   *
-   * 只看楼层导航是否为传统翻页；默认树样式切换为列表阅读后同样消费该设置。
+   * 左右滑动翻页在当前默认样式与楼层导航下是否可调。
    *
    * @returns 是否可调
    */
@@ -694,46 +692,39 @@ export struct SettingsPanel {
   }
 
   /**
-   * 帖子楼层导航行的副标题：默认树样式下说明切换为列表阅读后生效。
+   * 帖子楼层导航行的副标题。
    *
-   * @returns 适用范围说明，默认列表样式下为空串
+   * @returns 不可用时说明原因，可用时为空串
    */
   private threadNavHint(): string {
-    return this.isTreeReading() ? '切换到列表阅读时生效' : ''
+    return this.canUseThreadNav() ? '' : '仅列表阅读样式生效（设置已保留）'
   }
 
   /**
-   * 左右滑动翻页行的副标题：区分缺的是传统翻页还是列表阅读上下文。
+   * 左右滑动翻页行的副标题：区分缺的是列表样式还是传统翻页。
    *
-   * @returns 条件/适用范围说明，条件全部满足时为空串
+   * @returns 不可用时说明原因，可用时为空串
    */
   private swipePageHint(): string {
-    const hints: string[] = []
+    if (!this.canUseThreadNav()) {
+      return '仅列表阅读样式生效（设置已保留）'
+    }
     if (this.threadNavMode !== ThreadNavMode.PAGE) {
-      hints.push('需先选择传统翻页')
+      return '需先选择传统翻页'
     }
-    if (this.isTreeReading()) {
-      hints.push('切换到列表阅读时生效')
-    }
-    return hints.join('；')
+    return ''
   }
 
   /**
-   * 预加载页数行的副标题。
+   * 预加载页数行的副标题：帖子连续窗口不预加载时说明它仍作用于主题列表。
    *
-   * 传统翻页下帖子连续窗口不预取，此时仅主题列表消费该设置；默认树样式下无缝加载时，
-   * 切换为列表阅读后同样按预加载页数预取，不能误报成仅用于主题列表。
-   *
-   * @returns 适用范围说明，帖子与主题列表都生效时为空串
+   * @returns 不可用时说明原因，可用时为空串
    */
   private prefetchHint(): string {
-    if (!SettingsDependencyPolicy.isThreadPrefetchAvailable(this.threadRenderMode, this.threadNavMode)) {
-      return '传统翻页下仅用于主题列表预加载'
+    if (SettingsDependencyPolicy.isThreadPrefetchAvailable(this.threadRenderMode, this.threadNavMode)) {
+      return ''
     }
-    if (this.isTreeReading()) {
-      return '切换到列表阅读时生效'
-    }
-    return ''
+    return '当前仅用于主题列表预加载'
   }
 
   /**
