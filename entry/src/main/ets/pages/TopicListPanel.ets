@@ -25,6 +25,7 @@ import { newTopicManager } from '../common/managers/NewTopicManager'
 import type { PostReplyResult } from '../model/ThreadResult'
 import type { SubBoard } from '../model/Forum'
 import { FavBoard } from '../model/SocialEntries'
+import { FavoriteMembershipState } from '../model/Favorite'
 import { AppColors, FONT_COLORS, SORT_MODES, HOT_RANGES, SortMode, BreakpointType, SheetWidthConstants, ImageLoadStrategy } from '../common/constants/Constants'
 import { formatTime } from '../common/utils/Utils'
 import { unescapeHtml } from '../parser/_shared/HtmlEntityCodec'
@@ -87,6 +88,18 @@ const HOT_RANGE_ANCHOR_HEIGHT: number = 28
  * 因此这里从原来的 0.45 提到 0.6——屏蔽态图标仍可辨认，同时不与未屏蔽行抢注意力。
  */
 const SUB_BOARD_BLOCKED_ICON_OPACITY: number = 0.6
+
+/** 主题列表分页大小（服务端每页 20 条；热门模式按同一大小切片与分页）。 */
+const TOPIC_PAGE_SIZE: number = 20
+
+/** 子版块筛选行在基准列表字号（15）下的最小行高（vp）；随列表字号线性缩放。 */
+const SUB_BOARD_ROW_BASE_HEIGHT: number = 58
+
+/** 子版块筛选行在基准列表字号（15）下的纵向内边距（vp）；随列表字号线性缩放。 */
+const SUB_BOARD_ROW_VERTICAL_PADDING: number = 8
+
+/** 子版块筛选面板辅助文本的字号下限（vp）。 */
+const MIN_SUB_BOARD_TEXT_SIZE: number = 11
 
 /**
  * 预览图圆角（与 `PostAttachments` 附件缩略图保持一致）。
@@ -156,6 +169,40 @@ class TopicModeState {
 @Component
 export struct TopicListPanel {
   @StorageProp('topicFontSize') boardFontSize: number = 15
+
+  /** 列表字号相对基准 15 的缩放比例（设置页 12–24 档）。 */
+  private boardScale(): number {
+    return this.boardFontSize / 15
+  }
+
+  /** 线性缩放尺寸（图标 / 行高 / 间距等布局尺寸）：随列表字号线性缩放。 */
+  private boardScaled(base: number): number {
+    return base * this.boardScale()
+  }
+
+  /**
+   * 子版块筛选面板内的语义字号：随列表字号线性缩放，辅助文本不低于
+   * MIN_SUB_BOARD_TEXT_SIZE（11vp），大字号档位仍按比例增长。
+   */
+  private panelTextSize(base: number): number {
+    return Math.max(base * this.boardScale(), Math.min(base, MIN_SUB_BOARD_TEXT_SIZE))
+  }
+
+  /** 子版块筛选行的最小行高：基准 58vp 随列表字号缩放；内容更高时由 constraintSize 自适应撑高。 */
+  private subBoardRowMinHeight(): number {
+    return SUB_BOARD_ROW_BASE_HEIGHT * this.boardScale()
+  }
+
+  /** 子版块筛选行的纵向内边距：随列表字号缩放，避免大字号下图标与两行文字被固定间距挤压。 */
+  private subBoardRowPadding(): number {
+    return SUB_BOARD_ROW_VERTICAL_PADDING * this.boardScale()
+  }
+
+  /** 子版块列表分隔线起点：与「列表左右内边距 14 + 图标宽 + 列间距 10」对齐，随图标缩放联动。 */
+  private subBoardDividerStartMargin(): number {
+    return 14 + this.boardScaled(36) + 10
+  }
+
   @Prop @Watch('onBoardChanged') boardFid: number = 0
   @Prop boardName: string = ''
   @Prop boardStid: string = ''
@@ -190,6 +237,24 @@ export struct TopicListPanel {
     if (action && !this.busyEdge) {
       this.refreshTopics()
     }
+  }
+
+  /**
+   * 复位列表手势相关的视觉状态。
+   *
+   * `barHidden` 控制底部悬浮按钮显隐（向下阅读时隐藏），`pullProgress` 控制下拉/上拉提示。
+   * 切换板块 / 排序模式后列表数据源与滚动位置都会重建，若不复位会残留「底部按钮消失」或旧
+   * 进度提示；同时重建 `ReadingGesture`，避免内部缓存的方向锁定 / generation / 累计位移把
+   * 旧手势带进新列表。
+   */
+  private resetListGestureState(): void {
+    if (this.barHidden) {
+      this.barHidden = false
+    }
+    if (this.pullProgress !== 0) {
+      this.pullProgress = 0
+    }
+    this.drag = new ReadingGesture()
   }
 
   @State holdingStatus: HoldingHandStatus = appStore.settings.holdingHand as HoldingHandStatus
@@ -371,6 +436,7 @@ export struct TopicListPanel {
 
   aboutToAppear(): void {
     this.scope.begin()
+    this.resetListGestureState()
     this.showSort = !this.authorid && !this.favor
     if (this.favor.length > 0) {
       this.handledFavoriteMutationVersion = appStore.favoriteStore.getFolderMutationVersion(this.favor)
@@ -398,6 +464,7 @@ export struct TopicListPanel {
   }
 
   private onBoardChanged(): void {
+    this.resetListGestureState()
     this.mgr.reset()
     this.threadsDataSource.clear()
     this.hasError = false
@@ -421,7 +488,8 @@ export struct TopicListPanel {
    * 响应其他页面完成的服务端主题收藏关系变更。
    *
    * 属**被动刷新**（用户没按刷新，可能是别的入口改了收藏关系）：不显式回顶，避免把正在阅读的
-   * 长列表拽回顶部（`scrollToTop = false`）。
+   * 长列表拽回顶部（`scrollToTop = false`）。刷新在后台进行：不占用全屏 isLoading、不显示
+   * 刷新忙碌提示，也不阻塞加载更多/下拉；成功时合并最新首屏与已加载后续页而非缩成第 1 页。
    */
   private onFavoriteTopicVersionChange(): void {
     if (this.favor.length === 0) {
@@ -724,7 +792,7 @@ export struct TopicListPanel {
   private listRevision: number = 0
 
   private refreshTopics(): void {
-    if (!this.isLoading) this.loadTopics(1, true, true)
+    if (!this.isLoading && this.busyEdge === 0) this.loadTopics(1, true, true)
   }
 
   private showLoadError(message: string, keepingList: boolean): void {
@@ -739,7 +807,7 @@ export struct TopicListPanel {
   private loadMoreTwentyFourTopics(page: number): void {
     this.isLoadingMore = true
 
-    const end: number = page * 20
+    const end: number = page * TOPIC_PAGE_SIZE
     const count: number = end > this.twentyFourCache.length ? this.twentyFourCache.length : end
 
     const existingTids: Set<number> = new Set()
@@ -771,22 +839,86 @@ export struct TopicListPanel {
   }
 
   /**
+   * 读取主题条目的 tid（字符串形式，缺失时为空串）。
+   *
+   * @param item - 主题条目
+   * @returns 主题 ID
+   */
+  private topicIdOf(item: object): string {
+    return String((item as Record<string, Object>)['tid'] ?? '')
+  }
+
+  /**
+   * 合并「被动保留式刷新」返回的最新第一页与已加载的后续页。
+   *
+   * 策略（优先不打断阅读）：
+   * - 首屏整体采用服务端最新第一页（顺序与内容取最新）；
+   * - 旧窗口中所有未出现在最新第一页里的已加载条目按原顺序保留（包括旧第一页被新主题
+   *   挤到后续页的条目），剔除与最新第一页重复的 tid，避免出现已加载项断档；
+   * - 被动刷新由本地单条收藏关系变更触发：本地已确认移出当前收藏夹的旧条目不再保留
+   *   （无论它在旧窗口第几页），避免取消收藏后仍残留在后续页；
+   * - 合并后的首屏是服务端最新第一页，后续项顺序沿用旧窗口顺序；条目数只随真实新增 /
+   *   移出变化，不会把已加载多页窗口缩成第 1 页，因此列表滚动位置不会被夹坏。
+   *
+   * @param firstPage - 服务端最新第一页
+   * @param existing - 当前已加载的多页窗口（旧列表）
+   * @param favoriteFolderId - 当前收藏夹 ID（非收藏夹列表为空串）
+   * @returns 合并后的列表（按 tid 去重）
+   */
+  private mergePreservedFirstPage(firstPage: object[], existing: object[],
+    favoriteFolderId: string): object[] {
+    const merged: object[] = []
+    const seen: Set<string> = new Set()
+    for (let i = 0; i < firstPage.length; i++) {
+      const item: object = firstPage[i]
+      const tid: string = this.topicIdOf(item)
+      if (tid.length > 0) {
+        if (seen.has(tid)) continue
+        seen.add(tid)
+      }
+      merged.push(item)
+    }
+    for (let i = 0; i < existing.length; i++) {
+      const item: object = existing[i]
+      const tid: string = this.topicIdOf(item)
+      if (tid.length > 0) {
+        if (seen.has(tid)) continue
+        // 仅在本地明确知道该收藏关系已不存在时剔除；状态未知时保留旧条目（保守不丢数据）。
+        if (favoriteFolderId.length > 0 &&
+          appStore.favoriteStore.getTopicFolderState(tid, favoriteFolderId) ===
+            FavoriteMembershipState.NOT_FAVORED) {
+          continue
+        }
+        seen.add(tid)
+      }
+      merged.push(item)
+    }
+    return merged
+  }
+
+  /**
    * 加载主题列表页。
    *
-   * @param preserve - 同一列表刷新时保留现有数据，成功后再替换。
+   * @param preserve - 同一列表刷新时保留现有数据，成功后再替换；保留式刷新不再占用
+   *   全屏 `isLoading`（现有列表仍在屏上），只有非保留式加载才显示全屏加载态。
    * @param page - 目标页码（1 基）；`page === 1` 表示整表重建
    * @param scrollToTop - 整表重建后是否显式回顶。**被动刷新必须传 false**：本方法也由
    *   `onFavoriteTopicVersionChange`（其他入口改动了服务端收藏关系）触发，此时用户并未要求刷新，
-   *   把长列表拽回顶部会直接打断阅读（见 scrollListToTop 的契约）
+   *   把长列表拽回顶部会直接打断阅读（见 scrollListToTop 的契约）。被动保留式刷新成功时
+   *   合并最新首屏与已加载后续页，不缩窗口、不回顶；用户主动刷新（scrollToTop=true）仍回顶。
    */
   private async loadTopics(page: number, scrollToTop: boolean = true, preserve: boolean = false): Promise<void> {
     const keepingList = preserve && page === 1 && this.mgr.threads.length > 0
+    /** 后台保留式刷新（被动触发）：与全屏 isLoading 分离，不显示忙碌提示、不阻塞翻页/下拉。 */
+    const backgroundPreserve = keepingList && !scrollToTop
     const gen: number = this.mgr.nextGeneration()
     this.mgr.prefetchInProgress = false
     const authScope: AuthScope = AuthScope.capture(appStore.auth, 0)
     const favoriteFolderId: string = this.favor
     if (page === 1) {
-      this.isLoading = true
+      // 只有非保留式加载占用全屏 isLoading；保留式刷新期间现有列表仍在屏上，不能借此阻塞
+      // tryLoadNext / 下拉刷新（被动刷新也不显示 busyEdge 的「正在刷新」提示）。
+      this.isLoading = !keepingList
       this.busyEdge = keepingList && scrollToTop ? 1 : 0
       this.isLoadingMore = false
       this.hasError = false
@@ -826,12 +958,26 @@ export struct TopicListPanel {
         if (page === 1) {
           // 热门接口一次返回整个时间窗，首屏与普通模式共用成功提交和失败保留逻辑。
           const hot = this.sortMode === 'hot'
-          const firstPage = hot ? list.slice(0, 20) : list
+          const firstPage = hot ? list.slice(0, TOPIC_PAGE_SIZE) : list
           if (hot) this.twentyFourCache = list
           this.subBoards = !hot && this.canManageCurrentBoard() ? result.data.subBoardList : []
-          this.mgr.replaceWith(firstPage, page, hot ? Math.ceil(list.length / 20) : result.data.pagination.totalPages)
+          const totalPages: number = hot ? Math.ceil(list.length / TOPIC_PAGE_SIZE) : result.data.pagination.totalPages
+          if (backgroundPreserve) {
+            // 被动保留式刷新：不清空列表、不缩窗口。首屏取服务端最新第一页，后续已加载项按
+            // tid 去重保留；totalPages=1 时说明服务端已无后续页，只保留最新首屏。
+            const merged: object[] = totalPages <= 1
+              ? firstPage : this.mergePreservedFirstPage(firstPage, this.mgr.threads, favoriteFolderId)
+            const previousPage: number = this.mgr.currentPage
+            const cappedPage: number = totalPages > 0 ? Math.min(previousPage, totalPages) : previousPage
+            this.mgr.threads = merged
+            this.mgr.currentPage = Math.max(1, cappedPage)
+            this.mgr.totalPages = totalPages
+            this.mgr.hasMore = this.mgr.currentPage < totalPages
+          } else {
+            this.mgr.replaceWith(firstPage, page, totalPages)
+          }
           this.listRevision++
-          this.threadsDataSource.replaceAll(firstPage)
+          this.threadsDataSource.replaceAll(this.mgr.threads)
           this.saveCurrentModeState()
           if (scrollToTop) {
             this.titleScrollEffectProgress = 0
@@ -999,6 +1145,9 @@ export struct TopicListPanel {
    * 切换到当前 sortMode/hotRange 指向的模式：有非空缓存则恢复，否则首次加载。
    */
   private switchToMode(): void {
+    // 排序/时间窗切换后列表内容与滚动位置都会重建：复位阅读手势遗留的底部按钮隐藏与下拉进度，
+    // 避免切换后底部悬浮按钮「消失」。
+    this.resetListGestureState()
     // 废弃在途请求（预取/翻页），防止旧模式响应回写当前模式
     this.mgr.nextGeneration()
     this.mgr.prefetchInProgress = false
@@ -1045,7 +1194,10 @@ export struct TopicListPanel {
    * 避免触及列表边界触发系统回弹动画
    */
   private tryLoadNext(): void {
-    if (this.isLoading || this.isLoadingMore || this.mgr.currentPage >= this.mgr.totalPages) return
+    // busyEdge > 0 表示用户主动保留式刷新正在进行（此时 isLoading 不再置位），同样不应并发翻页。
+    // 被动后台保留式刷新 busyEdge 保持 0，因此不会被此守卫阻塞。
+    if (this.isLoading || this.isLoadingMore || this.busyEdge > 0 ||
+      this.mgr.currentPage >= this.mgr.totalPages) return
     const nextPage: number = this.mgr.currentPage + 1
     if (this.mgr.hasPrefetchedPage(nextPage)) {
       const added: object[] = this.mgr.commitPrefetchedPage(nextPage)
@@ -1534,7 +1686,7 @@ export struct TopicListPanel {
       Row() {
         Column() {
           Text('子版块显示')
-            .fontSize(17)
+            .fontSize(this.panelTextSize(17))
             .fontWeight(FontWeight.Bold)
             .fontColor(UIMaterialManager.adaptiveForeground)
             .width('100%')
@@ -1543,9 +1695,9 @@ export struct TopicListPanel {
             Span('NGA 账号').fontWeight(FontWeight.Medium)
             Span('，并刷新当前父版块的帖子列表')
           }
-          .fontSize(12)
+          .fontSize(this.panelTextSize(12))
           .fontColor(UIMaterialManager.adaptiveSecondaryForeground)
-          .lineHeight(16)
+          .lineHeight(this.panelTextSize(12) * 4 / 3)
           .width('100%')
           .margin({ top: 3 })
         }
@@ -1558,7 +1710,7 @@ export struct TopicListPanel {
         // 材质上没有结构，用户要靠猜；描边胶囊在任何底色上都稳定。
         // 文字保留主题色（品牌强调，ReplyDialog 的主操作同样取 AppColors.primary）。
         Text('关闭')
-          .fontSize(14)
+          .fontSize(this.panelTextSize(14))
           .fontColor(AppColors.primary)
           .height(32)
           .padding({ left: 14, right: 14 })
@@ -1581,7 +1733,7 @@ export struct TopicListPanel {
         ForEach(this.subBoards, (subBoard: SubBoard) => {
           ListItem() {
             Row() {
-              BoardIcon({ url: subBoard.boardHead, iconSize: 36 * this.boardFontSize / 15, iconRadius: 8 })
+              BoardIcon({ url: subBoard.boardHead, iconSize: this.boardScaled(36), iconRadius: 8 })
                 .opacity(subBoard.checked ? 1 : SUB_BOARD_BLOCKED_ICON_OPACITY)
 
               Column() {
@@ -1598,7 +1750,7 @@ export struct TopicListPanel {
                   .width('100%')
                 if (subBoard.checked && subBoard.description.length > 0) {
                   Text(unescapeHtml(subBoard.description))
-                    .fontSize(12 * this.boardFontSize / 15)
+                    .fontSize(this.panelTextSize(12))
                     .fontColor(UIMaterialManager.adaptiveSecondaryForeground)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1611,7 +1763,7 @@ export struct TopicListPanel {
                   // 底色取 `sys.color.comp_background_secondary`（§6.3 表 1，亮 10% 黑 / 暗 10% 白），
                   // 在任何材质底色上都是一块稳定的淡底，语义不再依赖颜色的深浅。
                   Text('已屏蔽')
-                    .fontSize(11)
+                    .fontSize(this.panelTextSize(11))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(UIMaterialManager.adaptiveSecondaryForeground)
                     .padding({ left: 7, right: 7, top: 2, bottom: 2 })
@@ -1640,8 +1792,15 @@ export struct TopicListPanel {
               }
             }
             .width('100%')
-            .height(58)
-            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+            // 行高随列表字号缩放（基准 58vp@15）；不写死 height，内容（大字号图标 / 两行文字）更高时
+            // 由 constraintSize 的最小行高 + 自适应布局自然撑开，12–24 档都不会溢出或重叠。
+            .constraintSize({ minHeight: this.subBoardRowMinHeight() })
+            .padding({
+              left: 14,
+              right: 14,
+              top: this.subBoardRowPadding(),
+              bottom: this.subBoardRowPadding()
+            })
             .alignItems(VerticalAlign.Center)
           }
         }, (subBoard: SubBoard) => {
@@ -1652,7 +1811,11 @@ export struct TopicListPanel {
       }
       .width('100%')
       .layoutWeight(1)
-      .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 60 })
+      .divider({
+        strokeWidth: 0.5,
+        color: $r('sys.color.comp_divider'),
+        startMargin: this.subBoardDividerStartMargin()
+      })
       .scrollBar(BarState.Auto)
     }
     .width('100%').height('100%')

@@ -177,7 +177,11 @@ export struct PanelNavBar {
    *    真机现象是**图标整体偏下**（三颗按钮一致）。写成 `'100%'` 后容器高度 = 内容区高度，图标由
    *    `alignContent(Center)` 居中于内容区，即与材质块同心；这与 `ThreadPanel` 回复按钮（真机实测
    *    "图标中心 = 材质块中心"）的写法完全一致。角标不再用 `position`，见 `iconPodContent`。
-   * 3. 消息和菜单只由外层按钮接收触摸，HDS 内容仅负责显示。其他按钮仍使用内容节点点击。
+   * 3. 消息和菜单只由外层按钮接收触摸，HDS 内容仅负责显示。**不能给外层按钮写
+   *    `HitTestMode.Block`**——该模式会连同祖先节点（如可滚动列表）一起阻断命中，按钮放进
+   *    `List` 后父列表收不到触摸。阻断下沉到 `TitleActionFace` 根节点的
+   *    `HitTestMode.BLOCK_DESCENDANTS`（API 20+：自身与后代均不参与命中，但不影响祖先），
+   *    外层按钮保持 `Default`，滚动祖先因此仍能收到触摸。其他按钮仍使用内容节点点击。
    *
    * ## 真机核对记录
    *
@@ -215,7 +219,7 @@ export struct PanelNavBar {
       }
       .width(TITLE_POD_SIZE).height(TITLE_POD_SIZE).padding(0).clip(false)
       .backgroundColor(Color.Transparent)
-      .hitTestBehavior(HitTestMode.Block)
+      .hitTestBehavior(HitTestMode.Default)
       .responseRegion(TITLE_ACTION_REGION)
       .accessibilityText(accessibilityText || '更多')
       .bindMenu(this.navBarMenu(), this.navBarMenuOptions())
@@ -497,7 +501,14 @@ struct TitleIcon {
   }
 }
 
-/** 材质和图标只负责绘制。阻断整个 HdsTabs 子树的触摸和读屏焦点。 */
+/**
+ * 材质和图标只负责绘制。阻断整个 HdsTabs 子树的触摸和读屏焦点。
+ *
+ * 根节点使用 `HitTestMode.BLOCK_DESCENDANTS`（API 20+）：自身与全部后代不参与命中测试，
+ * 但不阻断祖先节点——外层按钮 / 菜单 / 无障碍文案仍由外层原生按钮承担，放进 `List` 时
+ * 父列表也能继续收到触摸；配合 `accessibilityLevel('no-hide-descendants')` 保证读屏只聚焦
+ * 外层按钮一次。
+ */
 @Component
 struct TitleActionFace {
   @Prop icon: ResourceStr
@@ -514,6 +525,7 @@ struct TitleActionFace {
       }
     }
     .width(TITLE_POD_SIZE).height(TITLE_POD_SIZE)
+    .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
     .accessibilityLevel('no-hide-descendants')
   }
 }
@@ -538,7 +550,7 @@ export struct NotificationButton {
     }
     .width(TITLE_POD_SIZE).height(TITLE_POD_SIZE).padding(0).clip(false)
     .backgroundColor(Color.Transparent)
-    .hitTestBehavior(HitTestMode.Block)
+    .hitTestBehavior(HitTestMode.Default)
     .responseRegion(TITLE_ACTION_REGION)
     .accessibilityText('消息')
     .onClick((): void => { routerStore.navigateActivity(Screen.notifications()) })

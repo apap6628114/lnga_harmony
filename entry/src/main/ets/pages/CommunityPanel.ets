@@ -11,12 +11,24 @@ import { Avatar } from '../common/components/Avatar'
 import { BoardIcon } from '../common/components/BoardIcon'
 import { SidebarFooterComponent } from '../common/components/SidebarFooterComponent'
 
+/** 缩放文字的字号下限（vp）：列表字号调到 12 档时辅助文字仍保持可读。 */
+const MIN_UI_TEXT_SIZE: number = 11
+
 @Component
 export struct CommunityPanel {
   @StorageProp('topicFontSize') topicFontSize: number = 15
 
+  /** 线性缩放尺寸（布局 / 图标）：继续按 topicFontSize / 15 线性缩放，文字字号请用 textSize。 */
   private boardSize(base: number): number {
     return base * this.topicFontSize / 15
+  }
+
+  /**
+   * 语义文字字号：随列表字号线性递增（大字号档位不受影响），但辅助文字不低于
+   * MIN_UI_TEXT_SIZE（约 11vp）。布局尺寸仍走 boardSize，不因字号下限被放大。
+   */
+  private textSize(base: number): number {
+    return Math.max(this.boardSize(base), Math.min(base, MIN_UI_TEXT_SIZE))
   }
 
   @State isLoading: boolean = true
@@ -141,19 +153,42 @@ export struct CommunityPanel {
   build() {
     if (this.currentBreakpoint === 'sm') {
       if (this.isLoading) {
-        Column() {
-          LoadingProgress().width(24).height(24).color(AppColors.textTertiary)
+        Stack({ alignContent: Alignment.TopEnd }) {
+          Column() {
+            LoadingProgress().width(24).height(24).color(AppColors.textTertiary)
+          }
+          .width('100%').height('100%')
+          .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+          this.NotificationCorner()
         }
         .width('100%').height('100%')
-        .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       } else if (!this.hasSections()) {
-        this.CategoryFallbackContent()
+        Stack({ alignContent: Alignment.TopEnd }) {
+          this.CategoryFallbackContent()
+          this.NotificationCorner()
+        }
+        .width('100%').height('100%')
       } else {
         this.MobileTwoPanelContent()
       }
     } else {
       this.SidebarListContent()
     }
+  }
+
+  /**
+   * 单列（sm）加载中 / 无板块兜底态的消息入口：固定在窗口右上角，与两栏右侧内容区
+   * （RightFavContent / RightCategoryContent）头部铃铛的落点一致（right 12 / top
+   * statusBarHeight + 4），保证 sm 任一状态下恰好一个可见入口。
+   */
+  @Builder
+  NotificationCorner() {
+    Row() {
+      NotificationButton()
+    }
+    .width(36).height(36)
+    .justifyContent(FlexAlign.End)
+    .margin({ top: this.statusBarHeight + 4, right: 12 })
   }
 
   private isFavBoard(fid: number): boolean {
@@ -177,71 +212,94 @@ export struct CommunityPanel {
 
   @Builder
   SidebarListContent() {
-    if (this.isLoading) {
-      Column() {
-        LoadingProgress().width(this.boardSize(24)).height(this.boardSize(24)).color(AppColors.textTertiary)
-      }
-      .width('100%').height('100%')
-      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-    } else if (!this.hasSections()) {
-      this.CategoryFallbackContent()
-    } else {
-      List({ space: 0 }) {
-        LazyForEach(this.sidebarDataSource, (section: SidebarSection) => {
-          ListItemGroup({
-            header: this.SidebarSectionHeader(section)
-          }) {
-            if (!section.collapsed) {
-              ForEach(section.items, (item: SidebarBoardItem) => {
-                ListItem() {
-                  Row() {
-                    BoardIcon({ url: `${NGA_IMG4_BASE}/ngabbs/nga_classic/f/app/${item.fid}.png`, iconSize: this.boardSize(section.collapsible ? 18 : 20), iconRadius: section.collapsible ? 4 : 5 })
-                    Text(item.name)
-                      .fontSize(this.boardSize(12)).maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .margin({ left: 6 }).layoutWeight(1)
-                    if (section.collapsible) {
-                      Text(this.isFavBoard(item.fid) ? '★' : '☆')
-                        .fontSize(this.boardSize(12))
-                        .fontColor(this.isFavBoard(item.fid) ? AppColors.primary : AppColors.textTertiary)
-                        .margin({ left: 4 })
-                        .onClick(() => {
-                          this.handleToggleFav(item.fid, item.name)
-                        })
+    Column() {
+      this.SidebarNotificationHeader()
+      if (this.isLoading) {
+        Column() {
+          LoadingProgress().width(this.boardSize(24)).height(this.boardSize(24)).color(AppColors.textTertiary)
+        }
+        .width('100%').layoutWeight(1)
+        .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      } else if (!this.hasSections()) {
+        Column() {
+          this.CategoryFallbackContent()
+        }
+        .width('100%').layoutWeight(1)
+      } else {
+        List({ space: 0 }) {
+          LazyForEach(this.sidebarDataSource, (section: SidebarSection) => {
+            ListItemGroup({
+              header: this.SidebarSectionHeader(section)
+            }) {
+              if (!section.collapsed) {
+                ForEach(section.items, (item: SidebarBoardItem) => {
+                  ListItem() {
+                    Row() {
+                      BoardIcon({ url: `${NGA_IMG4_BASE}/ngabbs/nga_classic/f/app/${item.fid}.png`, iconSize: this.boardSize(section.collapsible ? 18 : 20), iconRadius: section.collapsible ? 4 : 5 })
+                      Text(item.name)
+                        .fontSize(this.textSize(12)).maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .margin({ left: 6 }).layoutWeight(1)
+                      if (section.collapsible) {
+                        Text(this.isFavBoard(item.fid) ? '★' : '☆')
+                          .fontSize(this.textSize(12))
+                          .fontColor(this.isFavBoard(item.fid) ? AppColors.primary : AppColors.textTertiary)
+                          .margin({ left: 4 })
+                          .onClick(() => {
+                            this.handleToggleFav(item.fid, item.name)
+                          })
+                      }
                     }
+                    .width('100%').height(this.boardSize(section.collapsible ? 30 : 32))
+                    .padding({ left: section.collapsible ? 22 : 8, right: 8 })
+                    .alignItems(VerticalAlign.Center)
+                    .borderRadius(8)
+                    .backgroundColor(this.isActiveBoard(item.fid) ? AppColors.bgSecondary : Color.Transparent)
+                    .onClick(() => {
+                      routerStore.navigateForum(item.fid, item.name)
+                    })
                   }
-                  .width('100%').height(this.boardSize(section.collapsible ? 30 : 32))
-                  .padding({ left: section.collapsible ? 22 : 8, right: 8 })
-                  .alignItems(VerticalAlign.Center)
-                  .borderRadius(8)
-                  .backgroundColor(this.isActiveBoard(item.fid) ? AppColors.bgSecondary : Color.Transparent)
-                  .onClick(() => {
-                    routerStore.navigateForum(item.fid, item.name)
-                  })
-                }
-              }, (item: SidebarBoardItem) => `${item.fid}`)
+                }, (item: SidebarBoardItem) => `${item.fid}`)
+              }
             }
-          }
-        }, (section: SidebarSection) => `${section.id}_${section.collapsed}_${section.rev}`)
+          }, (section: SidebarSection) => `${section.id}_${section.collapsed}_${section.rev}`)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .cachedCount(2)
+        .divider({ strokeWidth: 0.5, color: AppColors.separator })
       }
-      .width('100%')
-      .height('100%')
-      .scrollBar(BarState.Off)
-      .cachedCount(2)
-      .divider({ strokeWidth: 0.5, color: AppColors.separator })
     }
+    .width('100%').height('100%')
+  }
+
+  /**
+   * 多列（md/lg）侧边栏顶部的固定消息入口：始终位于列表上方，不随收藏/分类分区切换、
+   * 也不随加载中/空态显隐。放在 CommunityPanel 内，SidebarComponent 的搜索/AI 行与
+   * 底部功能区保持原样。
+   */
+  @Builder
+  SidebarNotificationHeader() {
+    Row() {
+      NotificationButton()
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.End)
+    .padding({ left: 8, right: 8, top: 4, bottom: 2 })
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
   CategoryFallbackContent() {
     Column() {
       Text(this.loadError.length > 0 ? this.loadError : '暂无板块')
-        .fontSize(14)
+        .fontSize(this.textSize(14))
         .fontColor(AppColors.textTertiary)
         .textAlign(TextAlign.Center)
         .padding({ left: 16, right: 16 })
       Button('重试')
-        .fontSize(13)
+        .fontSize(this.textSize(13))
         .fontColor(AppColors.primary)
         .backgroundColor(Color.Transparent)
         .margin({ top: 12 })
@@ -260,7 +318,7 @@ export struct CommunityPanel {
     Row() {
       if (section.collapsible) {
         Text('›')
-          .fontSize(this.boardSize(14)).fontColor(AppColors.textTertiary).margin({ right: 6 })
+          .fontSize(this.textSize(14)).fontColor(AppColors.textTertiary).margin({ right: 6 })
           .rotate({ angle: section.collapsed ? 0 : 90 })
       }
       if (section.collapsible && section.id !== '__fav__') {
@@ -270,16 +328,12 @@ export struct CommunityPanel {
           .onError(() => {})
       }
       Text(section.name)
-        .fontSize(this.boardSize(section.collapsible ? 13 : 11))
+        .fontSize(this.textSize(section.collapsible ? 13 : 11))
         .fontWeight(FontWeight.Bold)
         .fontColor(section.collapsible ? AppColors.textPrimary : AppColors.textSecondary)
-      if (section.id === '__fav__') {
-        Blank()
-        NotificationButton()
-      }
       if (section.collapsible && this.currentBreakpoint !== 'lg') {
         Text(section.items.length.toString())
-          .fontSize(this.boardSize(11)).fontColor(AppColors.textTertiary).margin({ left: 6 })
+          .fontSize(this.textSize(11)).fontColor(AppColors.textTertiary).margin({ left: 6 })
       }
     }
     .width('100%')
@@ -317,7 +371,7 @@ export struct CommunityPanel {
                 avatarSize: 36
               })
               Text(this.authState.nickName || '未登录')
-                .fontSize(13).fontWeight(FontWeight.Bold)
+                .fontSize(this.textSize(13)).fontWeight(FontWeight.Bold)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .margin({ top: 8 })
             }
@@ -332,7 +386,7 @@ export struct CommunityPanel {
 
             Row() {
               Image($r('app.media.icon_search')).width(14).height(14).fillColor(AppColors.textTertiary).margin({ right: 6 })
-              Text('搜索').fontSize(12).fontColor(AppColors.textTertiary)
+              Text('搜索').fontSize(this.textSize(12)).fontColor(AppColors.textTertiary)
             }
             .width('100%').height(28).padding({ left: 10, right: 10 })
             .backgroundColor(AppColors.bgSecondary).borderRadius(8)
@@ -403,7 +457,7 @@ export struct CommunityPanel {
           .onError(() => {})
       }
       Text(name)
-        .fontSize(this.boardSize(12))
+        .fontSize(this.textSize(12))
         .fontColor(this.selectedSectionId === id ? AppColors.primary : AppColors.textSecondary)
         .fontWeight(this.selectedSectionId === id ? FontWeight.Bold : FontWeight.Regular)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -426,11 +480,12 @@ export struct CommunityPanel {
       if (this.favoritesList.length > 0) {
         Row() {
           Text('收藏板块')
-            .fontSize(this.boardSize(15)).fontWeight(FontWeight.Bold).fontColor(AppColors.primary)
+            .fontSize(this.textSize(15)).fontWeight(FontWeight.Bold).fontColor(AppColors.primary)
             .layoutWeight(1)
           NotificationButton()
         }
         .width('100%').padding({ left: 12, right: 12, top: this.statusBarHeight + 4, bottom: 4 })
+        .alignItems(VerticalAlign.Center)
 
         List() {
           ForEach(this.favoritesList, (fav: FavBoard) => {
@@ -438,11 +493,11 @@ export struct CommunityPanel {
               Row() {
                 BoardIcon({ url: `${NGA_IMG4_BASE}/ngabbs/nga_classic/f/app/${fav.fid}.png`, iconSize: this.boardSize(36), iconRadius: 8 })
                 Text(fav.name)
-                  .fontSize(this.boardSize(14)).fontColor(AppColors.textPrimary).maxLines(1)
+                  .fontSize(this.textSize(14)).fontColor(AppColors.textPrimary).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .margin({ left: 10 }).layoutWeight(1)
                 Text('★')
-                  .fontSize(this.boardSize(16)).fontColor(AppColors.primary)
+                  .fontSize(this.textSize(16)).fontColor(AppColors.primary)
                   .margin({ left: 8 })
                   .onClick(() => {
                     this.handleToggleFav(fav.fid, fav.name)
@@ -475,9 +530,12 @@ export struct CommunityPanel {
               .margin({ right: 8 })
               .onError(() => {})
             Text(cat.name)
-              .fontSize(this.boardSize(15)).fontWeight(FontWeight.Bold).fontColor(AppColors.textPrimary)
+              .fontSize(this.textSize(15)).fontWeight(FontWeight.Bold).fontColor(AppColors.textPrimary)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            NotificationButton()
           }
-          .width('100%').padding({ left: 12, top: this.statusBarHeight + 8, bottom: 6 })
+          .width('100%').padding({ left: 12, right: 12, top: this.statusBarHeight + 4, bottom: 4 })
           .alignItems(VerticalAlign.Center)
 
           if (this.collectBoardsFromCat(cat).length > 0) {
@@ -488,11 +546,11 @@ export struct CommunityPanel {
                     BoardIcon({ url: `${NGA_IMG4_BASE}/ngabbs/nga_classic/f/app/${board.fid}.png`, iconSize: this.boardSize(36), iconRadius: 8 })
                     Column() {
                       Text(board.name)
-                        .fontSize(this.boardSize(14)).fontColor(AppColors.textPrimary).maxLines(1)
+                        .fontSize(this.textSize(14)).fontColor(AppColors.textPrimary).maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       if (board.info.length > 0) {
                         Text(board.info)
-                          .fontSize(this.boardSize(11)).fontColor(AppColors.textTertiary).maxLines(1)
+                          .fontSize(this.textSize(11)).fontColor(AppColors.textTertiary).maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .margin({ top: 2 })
                       }
@@ -501,7 +559,7 @@ export struct CommunityPanel {
                     .alignItems(HorizontalAlign.Start)
                     .justifyContent(FlexAlign.Center)
                     Text(this.isFavBoard(board.fid) ? '★' : '☆')
-                      .fontSize(this.boardSize(16))
+                      .fontSize(this.textSize(16))
                       .fontColor(this.isFavBoard(board.fid) ? AppColors.primary : AppColors.textTertiary)
                       .margin({ left: 8 })
                       .onClick(() => {
@@ -521,7 +579,7 @@ export struct CommunityPanel {
             .scrollBar(BarState.Off)
           } else {
             Text('暂无板块')
-              .fontSize(this.boardSize(14)).fontColor(AppColors.textTertiary).margin({ top: this.statusBarHeight + 40 })
+              .fontSize(this.textSize(14)).fontColor(AppColors.textTertiary).margin({ top: this.statusBarHeight + 40 })
               .width('100%').textAlign(TextAlign.Center)
           }
         }
@@ -535,9 +593,9 @@ export struct CommunityPanel {
     Column() {
       Row() {
         Text('我的收藏')
-          .fontSize(this.boardSize(13)).fontWeight(FontWeight.Bold).fontColor(AppColors.primary)
+          .fontSize(this.textSize(13)).fontWeight(FontWeight.Bold).fontColor(AppColors.primary)
         Text(`${this.favoritesList.length} 个板块`)
-          .fontSize(this.boardSize(11)).fontColor(AppColors.textTertiary)
+          .fontSize(this.textSize(11)).fontColor(AppColors.textTertiary)
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 6 })
@@ -553,7 +611,7 @@ export struct CommunityPanel {
               .width(this.boardSize(44)).height(this.boardSize(44)).borderRadius(12).backgroundColor(AppColors.bgSecondary)
 
               Text(fav.name)
-                .fontSize(this.boardSize(11)).maxLines(1)
+                .fontSize(this.textSize(11)).maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ maxWidth: this.boardSize(56) })
             }
@@ -577,9 +635,9 @@ export struct CommunityPanel {
           .width(this.boardSize(16)).height(this.boardSize(16)).borderRadius(4).objectFit(ImageFit.Cover)
           .margin({ right: 6 })
           .onError(() => {})
-        Text(cat.name).fontSize(this.boardSize(13)).fontWeight(FontWeight.Bold)
+        Text(cat.name).fontSize(this.textSize(13)).fontWeight(FontWeight.Bold)
         Text(this.collectBoardCountForCat(cat).toString())
-          .fontSize(this.boardSize(11)).fontColor(AppColors.textTertiary).margin({ left: 6 })
+          .fontSize(this.textSize(11)).fontColor(AppColors.textTertiary).margin({ left: 6 })
       }
       .width('100%').padding({ left: 16, right: 16, top: 12, bottom: 8 })
       .alignItems(VerticalAlign.Center)
@@ -594,7 +652,7 @@ export struct CommunityPanel {
               .width(this.boardSize(40)).height(this.boardSize(40)).borderRadius(10).backgroundColor(AppColors.bgSecondary)
 
               Text(board.name)
-                .fontSize(this.boardSize(11)).maxLines(1)
+                .fontSize(this.textSize(11)).maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ maxWidth: this.boardSize(52) })
                 .fontColor(AppColors.textPrimary)
