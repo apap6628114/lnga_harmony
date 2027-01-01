@@ -23,19 +23,11 @@ import type { AiAgentPreset } from '../model/AiAgentPreset'
 import { DomainIds, PersistenceCatalog } from '../common/persistence/PersistenceCatalog'
 import { DomainSpec } from '../common/persistence/PersistenceTypes'
 import {
-  KEY_SHOW_SIGNATURE,
-  KEY_IMAGE_LOAD_STRATEGY,
-  KEY_SHOW_TOPIC_PREVIEW,
-  KEY_VIDEO_MUTED,
-  KEY_USE_INTERNAL_WEBVIEW,
-  KEY_DEBUG_MODE,
-  KEY_CONTENT_FONT_SIZE,
-  KEY_TOPIC_FONT_SIZE,
   KEY_COLUMN_RATIO_MODE,
-  KEY_COLUMN_SIDEBAR_MD,
-  KEY_COLUMN_SIDEBAR_LG,
-  KEY_COLUMN_BOARD_RATIO_LG,
+  KEY_DEBUG_MODE,
+  KEY_USE_INTERNAL_WEBVIEW
 } from '../common/constants/AppStorageKeys'
+import { SettingsStorageEntry, SettingsStorageProjection } from '../common/utils/SettingsStorageProjection'
 
 
 /**
@@ -105,7 +97,7 @@ export class SettingsStore extends BaseStore<SettingsState> {
     await this.loadUserSettings()
   }
 
-  /** 重置为用户默认设置（切换/登出时调用） */
+  /** 重置为用户默认设置（「清空本地数据」时调用） */
   reset(): void {
     this.state = new SettingsState()
     this.ctx.state = this.state
@@ -120,14 +112,11 @@ export class SettingsStore extends BaseStore<SettingsState> {
     this.noteSettings.reset()
     this.aiSettings.reset()
     /*
-     * manualGripSide 是 smartGrip + manualLeft 的派生 AppStorage 键（不在 state 字段里）：
-     * reset 后必须用默认态经同一发布方法归零，否则会残留清数据前的手动方向。
+     * 清空本地数据只走 reset（不重载）：统一发布把全部 @StorageProp / AppStorage 键
+     * 写回默认值，避免 state 已默认而 Storage 仍残留清空前的 showSignature / videoMuted /
+     * 字号 / 列占比 / manualGripSide，导致设置页镜像行与播放器、列表等消费者读到旧值。
      */
-    this.displaySettings.publishManualGripSide()
-    // AppStorage 里的列占比键不在 state 里，必须显式回到默认值：否则会残留上一个账号
-    // 的布局与"占比模式已激活"的内存标记，直到下一次登录才被 syncColumnLayoutStorage 覆盖。
-    // 当前登出态不挂载 MainPage，观察不到，但把这条不变量显式化，免得日后加了登出预览页就漏。
-    this.syncColumnLayoutStorage()
+    this.publishAppStorage()
     super.reset()
   }
 
@@ -177,19 +166,11 @@ export class SettingsStore extends BaseStore<SettingsState> {
       }
     }
     /*
-     * manualGripSide 是 smartGrip + manualLeft 的派生值：有存档时 displaySettings.load 已发布，
-     * 无存档（新装/清空后）时 state 为默认值，同样必须无条件重写，避免沿用上一账号或清数据前的残留。
+     * 统一发布全部 AppStorage 键：有存档时写回加载值，无存档（新装/清空后）时 state 为
+     * 默认值，同样无条件重写全部键，避免沿用上一账号或清数据前的残留。键清单与默认回写值
+     * 由 SettingsStorageProjection 集中定义，reset() 共用同一发布路径。
      */
-    this.displaySettings.publishManualGripSide()
-    AppStorage.setOrCreate(KEY_SHOW_SIGNATURE, this.state.showSignature)
-    AppStorage.setOrCreate(KEY_IMAGE_LOAD_STRATEGY, this.state.imageLoadStrategy)
-    AppStorage.setOrCreate(KEY_SHOW_TOPIC_PREVIEW, this.state.showTopicPreview)
-    AppStorage.setOrCreate(KEY_VIDEO_MUTED, this.state.videoMuted)
-    AppStorage.setOrCreate(KEY_USE_INTERNAL_WEBVIEW, this.state.useInternalWebView)
-    AppStorage.setOrCreate(KEY_DEBUG_MODE, this.state.debugMode)
-    AppStorage.setOrCreate(KEY_CONTENT_FONT_SIZE, this.state.fontSize)
-    AppStorage.setOrCreate(KEY_TOPIC_FONT_SIZE, this.state.topicFontSize)
-    this.syncColumnLayoutStorage()
+    this.publishAppStorage()
     // 旧版本搜索配置 / 工具设置 / 内置任务迁移后回写一次，避免每次冷启动重复迁移
     if (this.aiSettings.consumeSearchMigration() || this.aiSettings.consumePresetMigration()) {
       this.persistSettings()
@@ -197,19 +178,18 @@ export class SettingsStore extends BaseStore<SettingsState> {
   }
 
   /**
-   * 把列堆栈**占比**设定同步到 AppStorage（供 `MainPage` 以 @StorageProp 响应式读取）。
+   * 把设置状态统一发布到 AppStorage（`loadUserSettings` 与 `reset` 共用的唯一出口）。
    *
-   * 登出后 AppStorage 里的旧值不会被清掉（历史其它键同样如此），所以每次
-   * `loadUserSettings` 都要**无条件**重写一遍，避免下一个账号继承上一个账号的布局。
-   *
-   * 「列占比模式」开关一并在此归零：它是**纯内存态**的临时调整模式，不随账号、
-   * 也不跨会话保留 —— 重新登录后从头开始（此时占比本身照常从 `v2.settings` 恢复）。
+   * 覆盖 showSignature / imageLoadStrategy / showTopicPreview / videoMuted /
+   * useInternalWebView / debugMode / contentFontSize / topicFontSize、派生值 manualGripSide
+   * 与列布局键；键清单和取值由 `SettingsStorageProjection.project(state)` 纯函数集中给出，
+   * 保证「加载」与「清空重置」发布的键集合完全一致，且每次都无条件重写全部键。
    */
-  private syncColumnLayoutStorage(): void {
-    AppStorage.setOrCreate(KEY_COLUMN_RATIO_MODE, false)
-    AppStorage.setOrCreate(KEY_COLUMN_SIDEBAR_MD, this.state.columnSidebarMd)
-    AppStorage.setOrCreate(KEY_COLUMN_SIDEBAR_LG, this.state.columnSidebarLg)
-    AppStorage.setOrCreate(KEY_COLUMN_BOARD_RATIO_LG, this.state.columnBoardRatioLg)
+  private publishAppStorage(): void {
+    const entries: SettingsStorageEntry[] = SettingsStorageProjection.project(this.state)
+    for (let i: number = 0; i < entries.length; i++) {
+      AppStorage.setOrCreate(entries[i].key, entries[i].value)
+    }
   }
 
   // ============== 设置域 setter ==============

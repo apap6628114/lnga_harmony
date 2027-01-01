@@ -632,16 +632,64 @@ totalPages)` 生成常驻文案（树列表上方的固定条 `ArchiveCoverageBa
 
 设置页内的联动状态读取自己的 `@State` 镜像（`threadRenderMode` / `threadNavMode` / `recordReadingProgress` /
 `smartGrip` / `imageLoadStrategy` 等），父项变化后子项的可用态与副标题立即刷新；`SettingsState` 字段本身
-仍是唯一持久化真源，镜像只在设置页回调与 `syncFromStore()` 中从 store 同步写入。数据导入 / 清空本地数据后
-`AppStore` 会重载设置 Store 并 bump `dataManagementVersion`，设置页通过
+仍是唯一持久化真源，镜像只在设置页回调与 `syncFromStore()` 中从 store 同步写入。数据导入后 `AppStore`
+会重载设置 Store，清空本地数据则调用 `SettingsStore.reset()`（不重载）；两条路径都会 bump
+`dataManagementVersion`，设置页通过
 `@StorageProp('dataManagementVersion')` + `@Watch` 调用 `syncFromStore()` 重读全部镜像
 （`gripEnabled` / `manualLeft` / 阅读、显示、设备、账号与高级各字段），避免一次性
 快照停留在旧值；`syncFromStore()` 只做 store → `@State` 单向同步，不回写 store，各 Toggle 回调的可用性守卫与
-同值早退仍生效。
+同值早退仍生效。清空后 `SettingsStore.reset()` 会先经统一发布把全部 AppStorage 键写回默认（见 §5.2），
+因此 `showSignature` / `useInternalWebView` / `debugMode` 等 `@State` 镜像行重读后与 Storage 消费者一致；
+`videoMuted` 直接由 `@StorageProp` 驱动（不进 `@State` 镜像），其回调只与 `this.videoMuted`（Storage 旧值 /
+当前显示值）做同值早退，不与 `appStore.settings.videoMuted` 比较，避免 state 与 Storage 短暂不一致时拦截
+`v=false` 的恢复写入而卡死开关。
 
 另：`manualGripSide` 是 `smartGrip` + `manualLeft` 的派生 AppStorage 值（0=智感握姿接管 / 1=靠左 / 2=靠右），
-由 `DisplaySettings.publishManualGripSide()` 集中唯一发布；`setSmartGrip` / `load` / `SettingsStore.reset()` /
-无存档的 `loadUserSettings()` 均走同一方法，`setManualLeft` 在智感握姿开启时只保存偏好、不发布手动方向。
+交互路径由 `DisplaySettings.publishManualGripSide()` 发布：`setSmartGrip` / `load` 无条件发布，
+`setManualLeft` 在智感握姿关闭时发布、开启时只保存偏好不发布手动方向；`SettingsStore.reset()` 与
+`loadUserSettings()` 则经 §5.2 的统一投影发布，投影按同一 0/1/2 口径产出该键。
+
+### 5.2 设置 AppStorage 发布与重置不变量（`SettingsStorageProjection`）
+
+`SettingsStore` 的 AppStorage 发布有且只有一个出口 `publishAppStorage()`，`loadUserSettings()` 与 `reset()`
+共用。待发布键清单与取值由纯逻辑 `common/utils/SettingsStorageProjection.ets` 的
+`SettingsStorageProjection.project(state)` 统一产出（`state -> SettingsStorageEntry[]`），`SettingsStore`
+只遍历结果调用 `AppStorage.setOrCreate`，不再在加载 / 重置两处各自维护键清单。
+
+发布键共 13 个：
+
+| AppStorage 键 | 取值来源 | 默认回写值 |
+| --- | --- | --- |
+| `showSignature` | `state.showSignature` | `true` |
+| `imageLoadStrategy` | `state.imageLoadStrategy` | `ImageLoadStrategy.ALWAYS`（`'0'`） |
+| `showTopicPreview` | `state.showTopicPreview` | `true` |
+| `videoMuted` | `state.videoMuted` | `false` |
+| `useInternalWebView` | `state.useInternalWebView` | `true` |
+| `nga_debugMode` | `state.debugMode` | `false` |
+| `contentFontSize` | `state.fontSize` | `15` |
+| `topicFontSize` | `state.topicFontSize` | `15` |
+| `manualGripSide` | `smartGrip` + `manualLeft` 派生（0 / 1 / 2） | `0`（智感握姿默认开启） |
+| `columnRatioMode` | 纯内存临时模式，恒写 `false` | `false` |
+| `columnSidebarWidthMd` | `state.columnSidebarMd` | `SIDEBAR_DEFAULT_VP`（180） |
+| `columnSidebarWidthLg` | `state.columnSidebarLg` | `SIDEBAR_DEFAULT_VP`（180） |
+| `columnBoardRatioLg` | `state.columnBoardRatioLg` | `BOARD_RATIO_DEFAULT`（0.4） |
+
+不变量：
+
+1. **加载与重置同源**：`loadUserSettings()`（有存档加载后 / 无存档默认 state）与 `reset()`（新建默认
+   `SettingsState` 后）都只调用 `publishAppStorage()`，发布键集合完全一致，且每次都无条件重写全部键；
+2. **清空本地数据后全部回默认**：`AppStore.clearAllLocalData()` 只调用 `settingsStore.reset()` 而不重载设置，
+   因此 `reset()` 必须发布上述全部 13 个键；否则 `state` 已回默认但 `@StorageProp` 消费方（显示签名、图片策略、
+   预览图、视频静音、字号、列布局、握姿方向等）仍读到清空前的旧值；
+3. **派生键不单独维护清单**：`manualGripSide` 与列布局键和普通字段一起进投影；`columnRatioMode` 是纯内存
+   开关，每次发布一律写 `false`；
+4. **镜像行与 Storage 一致**：清空后 `AppStore` 在 `reset()` 之后 bump `dataManagementVersion`，设置页
+   `syncFromStore()` 重读 `showSignature` / `useInternalWebView` / `debugMode` 等 `@State` 镜像；配合第 2 条的
+   默认回写，镜像行、store state 与 Storage / `@StorageProp` 消费者三者一致；`videoMuted` 行只与 `this.videoMuted`
+   比较（见 §5.1）；
+5. **纯逻辑可测**：`entry/src/test/SettingsStorageSyncUnit.test.ets` 用默认 / 非默认 `SettingsState` 断言完整
+   键集合、全部默认回写值、非默认值映射与 `manualGripSide` 三态派生，不构造依赖 Preferences / Theme 的
+   `SettingsStore`。
 
 ## 6. 测试与门禁
 
@@ -688,6 +736,10 @@ totalPages)` 生成常驻文案（树列表上方的固定条 `ArchiveCoverageBa
 覆盖范围提示（全帖不提示 / 前 N 页 / 起点非第 1 页的线上页码区间 / `totalPages` 缺失兜底 /
 空存档 / 起始页超过总页数的倒挂区间 / 页数多于总页数的脏数据）、`startPage` 规整
 （0 / 负数 / NaN / Infinity / 小数）、跨页合并（`lou` 升序 / pid 去重 / 乱序插入 / 空页）。
+
+设置发布 / 重置投影由 `entry/src/test/SettingsStorageSyncUnit.test.ets`（在 `List.test.ets` 注册）覆盖：
+默认 `SettingsState` 生成完整 13 键并回写全部默认值、非默认状态字段与派生值映射、`manualGripSide`
+三态派生（智感握姿接管 / 手动靠左 / 手动靠右），见 §5.2。
 
 ## 7. 文件清单与写入归属
 

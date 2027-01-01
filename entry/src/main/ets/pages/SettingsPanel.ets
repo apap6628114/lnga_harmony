@@ -250,7 +250,9 @@ export struct SettingsPanel {
   /**
    * 从设置 Store 重新读取本页全部镜像状态。
    *
-   * 数据导入/清空本地数据后 AppStore 会重载 SettingsStore 并 bump dataManagementVersion；
+   * 数据导入后 AppStore 会重载 SettingsStore；清空本地数据会调用 SettingsStore.reset()（不重载），
+   * 两条路径都会 bump dataManagementVersion。清空路径由 reset() 经由统一发布把全部 AppStorage
+   * 键写回默认值，因此这里的镜像重读后与 @StorageProp / AppStorage.get 消费者保持一致。
    * 本页的 @State 镜像是一次性快照，不随 store 自动更新，必须在这里重读。
    * 只做 store -> @State 的单项同步，不调用任何 setter、不写 AppStorage，避免写回循环；
    * 各 Toggle 回调中的可用性守卫与同值早退仍保留，程序化镜像更新不会反向写回 store。
@@ -1110,7 +1112,13 @@ export struct SettingsPanel {
       iconRes: $r('app.media.icon_volume_off'), iconColor: SettingsIconColors.videoMuted, label: '视频默认静音',
       isOn: this.videoMuted,
       onChange: (v: boolean) => {
-        if (v === appStore.settings.videoMuted) {
+        /*
+         * videoMuted 直接由 @StorageProp 驱动（与播放器喇叭按钮共享 Storage），不设 @State 镜像。
+         * 同值早退只能比较当前显示值 this.videoMuted（即 Storage 旧值），不能比较
+         * appStore.settings.videoMuted：若 state 与 Storage 短暂不一致（如旧数据残留），
+         * state=false 会拦截 v=false 的恢复写入，导致开关卡死且播放器继续静音。
+         */
+        if (v === this.videoMuted) {
           return
         }
         appStore.settingsStore.setVideoMuted(v)
