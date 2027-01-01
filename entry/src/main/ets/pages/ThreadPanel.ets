@@ -79,10 +79,12 @@ import {
 import { buildThreadMenuItems, ThreadMenuHost } from '../common/components/thread-menu/ThreadMenuItems'
 import { saveThreadWithToast, submitThreadTrack } from '../common/utils/ThreadPageActions'
 import {
+  applyReplaceEditGuard,
   EditContentGuard,
   EditGuardOutcome,
   EditGuardState,
   MergePageResult,
+  ReplaceEditGuardResult,
   resolveRefreshPlan,
   ThreadPaginationManager,
   ThreadRefreshPlan,
@@ -284,16 +286,17 @@ export struct ThreadPanel {
   /**
    * 作废在途刷新并立即释放刷新态。
    *
-   * 用于新的会话（REPLACE / 切帖 / 离页）开始：旧刷新请求即使稍后返回，其 finally
+   * 用于新的加载会话（REPLACE / 切帖 / 离页）开始：旧刷新请求即使稍后返回，其 finally
    * 也因 token 不匹配而不能清掉新会话的 `refreshingReplies` / `busyEdge`。
+   *
+   * 注意：这里不清理 `lastEditSnapshot`。REPLACE 可能是窗口外编辑后的跨页跳转，
+   * 编辑快照必须保留到目标页；清理时机见 `onThreadChanged`、`aboutToDisappear`、
+   * `handleEditSend`（新编辑覆盖）与编辑保护确认/归一化后的收尾。
    */
   private invalidateRefresh(): void {
     this.refreshToken++
     this.refreshingReplies = false
     this.busyEdge = 0
-    /* 会话切换（REPLACE / 切帖 / 离页）后旧编辑快照不再适用：其乐观正文已随旧窗口
-       一起失效，必须清理，避免把保护错误地套到新窗口内容上。 */
-    this.lastEditSnapshot = null
   }
 
   /**
@@ -317,10 +320,11 @@ export struct ThreadPanel {
   }
 
   /**
-   * 把当前待保护的编辑快照转为 mergePage 的三态编辑保护。
+   * 把当前待保护的编辑快照转为 mergePage / REPLACE 整页替换共用的三态编辑保护。
    *
-   * 主动刷新、回复后静默刷新（包括非 EDIT 合并）都必须携带同一保护：只要服务端尚未
-   * 确认这次编辑，任何合并到被编辑楼层的路径都不得用旧缓存正文覆盖乐观正文。
+   * 主动刷新、回复后静默刷新（包括非 EDIT 合并）与 loadPosts(REPLACE)（窗口外编辑
+   * 跨页跳转）都必须携带同一保护：只要服务端尚未确认这次编辑，任何合并/替换到被
+   * 编辑楼层的路径都不得用旧缓存正文覆盖乐观正文。
    *
    * @returns 编辑保护；没有待确认编辑时返回 undefined
    */
@@ -337,6 +341,27 @@ export struct ThreadPanel {
   }
 
   /**
+   * 三态编辑保护的收尾：确认或接受归一化正文后，按实际生效楼层同步仍打开的
+   * 引用弹窗，并清理编辑快照（服务端已接受本次编辑）。旧缓存（STALE）不在此列：
+   * 调用方保留快照等待下一次确认/归一化。
+   *
+   * @param outcome - 三态判定结果
+   * @param effective - 实际生效楼层；缺失时仅清理快照、不同步弹窗
+   */
+  private finishEditGuard(outcome: EditGuardOutcome, effective: PostInfo | null): void {
+    if (outcome.state === EditGuardState.STALE) {
+      return
+    }
+    if (effective !== null) {
+      this.quoteDialogStack.syncPost(effective)
+    }
+    const snapshot: EditSnapshot | null = this.lastEditSnapshot
+    if (snapshot !== null && snapshot.pid === outcome.pid) {
+      this.lastEditSnapshot = null
+    }
+  }
+
+  /**
    * 处理合并结果的编辑保护判定。
    *
    * - 旧缓存（STALE）：mergePage 已保留乐观正文，这里不误把旧正文同步给引用弹窗，
@@ -348,20 +373,34 @@ export struct ThreadPanel {
    */
   private applyEditMergeOutcome(result: MergePageResult): void {
     const outcome: EditGuardOutcome | null = result.editOutcome
-    if (outcome === null) {
-      return
-    }
-    if (outcome.state === EditGuardState.STALE) {
+    if (outcome === null || outcome.state === EditGuardState.STALE) {
       return
     }
     const editedIndex: number = this.mgr.findPostIndex(outcome.pid)
+    let effective: PostInfo | null = null
     if (editedIndex >= 0) {
-      this.quoteDialogStack.syncPost(this.mgr.posts[editedIndex])
+      effective = this.mgr.posts[editedIndex]
     }
-    const snapshot: EditSnapshot | null = this.lastEditSnapshot
-    if (snapshot !== null && snapshot.pid === outcome.pid) {
-      this.lastEditSnapshot = null
+    this.finishEditGuard(outcome, effective)
+  }
+
+  /**
+   * 处理 REPLACE 整页替换路径的编辑保护判定（窗口外编辑跨页跳转）。
+   *
+   * - 页面不含被编辑楼层（outcome 为 null）：不清理快照，继续跨页等待目标页；
+   * - 旧缓存（STALE）：applyReplaceEditGuard 已让页面显示乐观正文，不同步旧正文给
+   *   引用弹窗，并保留快照等待后续确认/归一化；
+   * - 归一化（NORMALIZED）或确认（CONFIRMED）：接受服务端实际生效楼层，同步仍打开的
+   *   引用弹窗并清理快照。
+   *
+   * @param result - applyReplaceEditGuard 结果
+   */
+  private applyEditReplaceOutcome(result: ReplaceEditGuardResult): void {
+    const outcome: EditGuardOutcome | null = result.outcome
+    if (outcome === null) {
+      return
     }
+    this.finishEditGuard(outcome, result.effectivePost)
   }
 
   /**
@@ -787,6 +826,8 @@ export struct ThreadPanel {
     const initialPage: number = Math.max(this.threadPage, 1)
     this.pendingTargetPid = this.threadPid
     this.singlePostFallback = false
+    /* 新出现/复用打开新帖：上一个会话的编辑快照不适用，避免把旧保护套到新窗口。 */
+    this.lastEditSnapshot = null
     this.displayPage = initialPage
     // 楼主身份与 UI 状态同寿命：组件实例被复用打开另一个 tid 时（ArkUI 复用同一实例），
     // 残留的旧帖楼主标识会把新帖楼层误标成楼主。先从路由声明的楼主身份重建
@@ -814,6 +855,8 @@ export struct ThreadPanel {
     this.pagingDisposed = true
     /* 先作废在途刷新：销毁后旧刷新 finally 不得再清状态或调度预热 */
     this.invalidateRefresh()
+    /* 离页清理编辑快照：页面实例被复用时旧帖的待确认编辑不得套到新帖窗口。 */
+    this.lastEditSnapshot = null
     /* 投票记录异步加载作废：离页后旧结果不得再写 votedUpPids/votedDownPids。 */
     this.voteLoadToken++
     /* 离页时先收掉所有正文选区（文本选区可能属于任意楼层，且 API 26 默认不随外部触摸清除）；
@@ -859,6 +902,8 @@ export struct ThreadPanel {
       return
     }
     this.invalidateRefresh()
+    /* 切帖清理旧帖的编辑快照：旧帖的乐观正文/待确认编辑不再属于新帖子窗口。 */
+    this.lastEditSnapshot = null
     this.voteLoadToken++
     /* 同一页面实例切到另一帖子前，收掉旧帖的文本选区与识图选区。 */
     dismissContentSelections()
@@ -2220,6 +2265,19 @@ export struct ThreadPanel {
             this.pendingTargetPid = String(result.posts[result.posts.length - 1].pid)
           }
           this.pendingTargetLastPost = false
+          /* 窗口外编辑的跨页 REPLACE：在建立新窗口/pane 之前按三态保护编辑楼层。
+             旧缓存时替换为克隆的乐观正文，确认/归一化时同步引用弹窗并清理快照；
+             本页不含被编辑 pid 时保留快照继续等待目标页（不能在此清掉）。 */
+          const replaceGuard: ReplaceEditGuardResult = applyReplaceEditGuard(result.posts, this.currentEditGuard())
+          result.posts = replaceGuard.posts
+          const replaceOutcome: EditGuardOutcome | null = replaceGuard.outcome
+          if (replaceOutcome !== null) {
+            logger.info(
+              'replace-edit-guard tid=%{public}s pid=%{public}d state=%{public}d page=%{public}d gen=%{public}d',
+              this.threadTid, replaceOutcome.pid, replaceOutcome.state, resolvedPage, generation
+            )
+          }
+          this.applyEditReplaceOutcome(replaceGuard)
           this.mgr.replaceWith(result.posts, resolvedPage, result.pagination.totalPages)
           if (this.singlePostFallback && this.fallbackPrevTotalPages > 0) {
             // 单帖视图把 totalPages 重置为 1：恢复兜底前整页窗口的真实总页数，
@@ -2646,6 +2704,8 @@ export struct ThreadPanel {
       }
       const targetIndex: number = this.mgr.findPostIndex(parseInt(targetPostPid, 10))
       if (targetIndex < 0) {
+        /* 目标楼层不在当前窗口：无可合并页。编辑场景（引用弹窗编辑窗口外楼层）保留
+           编辑快照，待目标页经 loadPosts(REPLACE) 进入时由 applyReplaceEditGuard 保护。 */
         return
       }
       refreshPage = this.mgr.pageOfIndex[targetIndex]

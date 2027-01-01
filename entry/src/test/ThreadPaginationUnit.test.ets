@@ -1,8 +1,12 @@
 import { describe, it, expect } from '@ohos/hypium'
 import {
+  applyReplaceEditGuard,
   EditContentGuard,
+  EditGuardOutcome,
   EditGuardState,
+  judgeEditGuardContent,
   MergePageResult,
+  ReplaceEditGuardResult,
   resolveRefreshPlan,
   ThreadPaginationManager,
   ThreadRefreshPlan,
@@ -28,6 +32,22 @@ function createPost(pid: number, lou: number): PostInfo {
   post.pid = pid
   post.lou = lou
   return post
+}
+
+/**
+ * 创建三态编辑保护测试对象。
+ *
+ * @param pid - 被编辑楼层 pid
+ * @param oldContent - 编辑前旧正文
+ * @param newContent - 编辑后提交的新正文
+ * @returns 编辑保护
+ */
+function createEditGuard(pid: number, oldContent: string, newContent: string): EditContentGuard {
+  const guard: EditContentGuard = new EditContentGuard()
+  guard.pid = pid
+  guard.oldContent = oldContent
+  guard.newContent = newContent
+  return guard
 }
 
 /**
@@ -466,6 +486,155 @@ export default function threadPaginationUnitTest(): void {
       expect(manager.posts[0].content).assertEqual('new body')
       expect(manager.posts[1].content).assertEqual('peer new')
       expect(result.editOutcome === null).assertTrue()
+    })
+  })
+
+  describe('threadPaginationReplaceEditGuard', (): void => {
+    it('keepsOptimisticContentAndLeavesServerObjectUntouchedWhenReplacePageReturnsOldCache', 0, (): void => {
+      /** 窗口外编辑后 REPLACE 目标页仍返回旧缓存：页面显示乐观正文，且不污染服务端入参对象。 */
+      const oldPost: PostInfo = createPost(50, 50)
+      oldPost.content = 'old body'
+      oldPost.subject = 'subject'
+      oldPost.uiRev = 2
+      const peer: PostInfo = createPost(40, 40)
+      peer.content = 'peer body'
+      const pagePosts: PostInfo[] = [peer, oldPost]
+      const guard: EditContentGuard = createEditGuard(50, 'old body', 'new body')
+
+      const result: ReplaceEditGuardResult = applyReplaceEditGuard(pagePosts, guard)
+
+      expect(result.outcome !== null).assertTrue()
+      if (result.outcome !== null) {
+        expect(result.outcome.pid).assertEqual(50)
+        expect(result.outcome.state).assertEqual(EditGuardState.STALE)
+        expect(result.outcome.content).assertEqual('new body')
+      }
+      expect(result.posts.length).assertEqual(2)
+      expect(result.posts[1].content).assertEqual('new body')
+      expect(result.posts[1].pid).assertEqual(50)
+      expect(result.posts[1].subject).assertEqual('subject')
+      expect(result.posts[1].uiRev).assertEqual(2)
+      expect(result.effectivePost !== null).assertTrue()
+      if (result.effectivePost !== null) {
+        expect(result.effectivePost.content).assertEqual('new body')
+      }
+      /** 服务端入参数组与对象保持旧正文；仅命中楼层替换为新对象，其他楼层沿用原对象。 */
+      expect(pagePosts[1].content).assertEqual('old body')
+      expect(pagePosts[1] === result.posts[1]).assertFalse()
+      expect(pagePosts[0] === result.posts[0]).assertTrue()
+    })
+
+    it('acceptsNormalizedContentWhenReplacePageReturnsServerNormalizedBody', 0, (): void => {
+      /** REPLACE 目标页返回既非旧也非提交正文（服务端归一化）：接受服务端内容并标记 NORMALIZED。 */
+      const normalized: PostInfo = createPost(50, 50)
+      normalized.content = 'server normalized body'
+      const pagePosts: PostInfo[] = [createPost(40, 40), normalized]
+      const guard: EditContentGuard = createEditGuard(50, 'old body', 'new body')
+
+      const result: ReplaceEditGuardResult = applyReplaceEditGuard(pagePosts, guard)
+
+      expect(result.outcome !== null).assertTrue()
+      if (result.outcome !== null) {
+        expect(result.outcome.state).assertEqual(EditGuardState.NORMALIZED)
+        expect(result.outcome.content).assertEqual('server normalized body')
+      }
+      expect(result.posts.length).assertEqual(2)
+      expect(result.posts[1].content).assertEqual('server normalized body')
+      expect(result.effectivePost !== null).assertTrue()
+      if (result.effectivePost !== null) {
+        expect(result.effectivePost.content).assertEqual('server normalized body')
+        expect(result.effectivePost === normalized).assertTrue()
+      }
+      expect(pagePosts[1] === result.posts[1]).assertTrue()
+    })
+
+    it('confirmsSubmittedContentWhenReplacePageReturnsNewBody', 0, (): void => {
+      /** REPLACE 目标页返回与提交正文一致：正常确认 CONFIRMED，沿用服务端楼层对象。 */
+      const confirmedPost: PostInfo = createPost(50, 50)
+      confirmedPost.content = 'new body'
+      const pagePosts: PostInfo[] = [confirmedPost]
+      const guard: EditContentGuard = createEditGuard(50, 'old body', 'new body')
+
+      const result: ReplaceEditGuardResult = applyReplaceEditGuard(pagePosts, guard)
+
+      expect(result.outcome !== null).assertTrue()
+      if (result.outcome !== null) {
+        expect(result.outcome.pid).assertEqual(50)
+        expect(result.outcome.state).assertEqual(EditGuardState.CONFIRMED)
+        expect(result.outcome.content).assertEqual('new body')
+      }
+      expect(result.posts.length).assertEqual(1)
+      expect(result.posts[0].content).assertEqual('new body')
+      expect(result.effectivePost !== null).assertTrue()
+      if (result.effectivePost !== null) {
+        expect(result.effectivePost === confirmedPost).assertTrue()
+      }
+      expect(result.posts === pagePosts).assertTrue()
+    })
+
+    it('keepsGuardPendingWhenReplacePageDoesNotContainEditedPid', 0, (): void => {
+      /** REPLACE 页不含被编辑 pid：不产生判定、原样返回，调用方据此保留编辑快照继续跨页等待。 */
+      const first: PostInfo = createPost(10, 10)
+      first.content = 'page one'
+      const second: PostInfo = createPost(20, 20)
+      second.content = 'page two'
+      const pagePosts: PostInfo[] = [first, second]
+      const guard: EditContentGuard = createEditGuard(50, 'old body', 'new body')
+
+      const result: ReplaceEditGuardResult = applyReplaceEditGuard(pagePosts, guard)
+
+      expect(result.outcome === null).assertTrue()
+      expect(result.effectivePost === null).assertTrue()
+      expect(result.posts === pagePosts).assertTrue()
+      expect(result.posts.length).assertEqual(2)
+      expect(result.posts[0].content).assertEqual('page one')
+      expect(result.posts[1].content).assertEqual('page two')
+    })
+
+    it('guardsMainFloorPidZeroOnReplacePage', 0, (): void => {
+      /** 主楼在 HTML 通道 pid=0 是合法编辑目标：旧缓存保留乐观正文，归一化接受服务端正文。 */
+      const main: PostInfo = createPost(0, 0)
+      main.content = 'old main body'
+      const pagePosts: PostInfo[] = [main]
+      const guard: EditContentGuard = createEditGuard(0, 'old main body', 'new main body')
+
+      const stale: ReplaceEditGuardResult = applyReplaceEditGuard(pagePosts, guard)
+      expect(stale.outcome !== null).assertTrue()
+      if (stale.outcome !== null) {
+        expect(stale.outcome.pid).assertEqual(0)
+        expect(stale.outcome.state).assertEqual(EditGuardState.STALE)
+      }
+      expect(stale.posts[0].content).assertEqual('new main body')
+      expect(pagePosts[0].content).assertEqual('old main body')
+
+      const normalizedMain: PostInfo = createPost(0, 0)
+      normalizedMain.content = 'normalized main body'
+      const normalized: ReplaceEditGuardResult = applyReplaceEditGuard([normalizedMain], guard)
+      expect(normalized.outcome !== null).assertTrue()
+      if (normalized.outcome !== null) {
+        expect(normalized.outcome.pid).assertEqual(0)
+        expect(normalized.outcome.state).assertEqual(EditGuardState.NORMALIZED)
+        expect(normalized.outcome.content).assertEqual('normalized main body')
+      }
+      expect(normalized.posts[0].content).assertEqual('normalized main body')
+    })
+
+    it('judgesThreeStatesThroughSharedPureHelper', 0, (): void => {
+      /** mergePage 与 REPLACE 共用同一三态判定纯函数：旧缓存/确认/归一化规则不会在两处漂移。 */
+      const guard: EditContentGuard = createEditGuard(50, 'old body', 'new body')
+
+      const stale: EditGuardOutcome = judgeEditGuardContent('old body', guard)
+      expect(stale.pid).assertEqual(50)
+      expect(stale.state).assertEqual(EditGuardState.STALE)
+      expect(stale.content).assertEqual('new body')
+
+      const confirmed: EditGuardOutcome = judgeEditGuardContent('new body', guard)
+      expect(confirmed.state).assertEqual(EditGuardState.CONFIRMED)
+      expect(confirmed.content).assertEqual('new body')
+
+      const normalized: EditGuardOutcome = judgeEditGuardContent('server normalized body', guard)
+      expect(normalized.state).assertEqual(EditGuardState.NORMALIZED)
+      expect(normalized.content).assertEqual('server normalized body')
     })
   })
 

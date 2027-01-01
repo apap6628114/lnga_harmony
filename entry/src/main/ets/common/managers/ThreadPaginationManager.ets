@@ -1,4 +1,4 @@
-import type { PostInfo } from '../../model/PostInfo'
+import { PostInfo } from '../../model/PostInfo'
 import { PaginationManager } from './PaginationManager'
 
 /** 编辑正文保护判定状态。 */
@@ -38,6 +38,35 @@ export class EditGuardOutcome {
   state: number = EditGuardState.CONFIRMED
   /** 判定后生效的正文：旧缓存为提交正文，确认/归一化为服务端正文。 */
   content: string = ''
+}
+
+/**
+ * 按三态编辑保护判定服务端返回的正文。
+ *
+ * `mergePage` 与 REPLACE 整页替换（{@link applyReplaceEditGuard}）共用这一纯逻辑，
+ * 避免两处规则漂移：
+ * - `serverContent === editGuard.newContent` → 确认（CONFIRMED），生效正文为服务端正文；
+ * - `serverContent === editGuard.oldContent` → 旧缓存（STALE），生效正文为提交正文；
+ * - 其余 → 服务端归一化（NORMALIZED），生效正文为服务端正文。
+ *
+ * @param serverContent - 服务端返回的正文
+ * @param editGuard - 编辑保护（同时携带编辑前旧正文与提交的新正文）
+ * @returns 判定结果（pid、状态与生效正文）
+ */
+export function judgeEditGuardContent(serverContent: string, editGuard: EditContentGuard): EditGuardOutcome {
+  const outcome: EditGuardOutcome = new EditGuardOutcome()
+  outcome.pid = editGuard.pid
+  if (serverContent === editGuard.newContent) {
+    outcome.state = EditGuardState.CONFIRMED
+    outcome.content = serverContent
+  } else if (serverContent === editGuard.oldContent) {
+    outcome.state = EditGuardState.STALE
+    outcome.content = editGuard.newContent
+  } else {
+    outcome.state = EditGuardState.NORMALIZED
+    outcome.content = serverContent
+  }
+  return outcome
 }
 
 /**
@@ -409,18 +438,7 @@ export class ThreadPaginationManager extends PaginationManager {
   private judgeEditGuard(fresh: PostInfo, protectedContent: Map<number, string> | undefined,
     editGuard: EditContentGuard | undefined, result: MergePageResult): number {
     if (editGuard !== undefined && editGuard.pid === fresh.pid) {
-      const outcome: EditGuardOutcome = new EditGuardOutcome()
-      outcome.pid = fresh.pid
-      if (fresh.content === editGuard.newContent) {
-        outcome.state = EditGuardState.CONFIRMED
-        outcome.content = fresh.content
-      } else if (fresh.content === editGuard.oldContent) {
-        outcome.state = EditGuardState.STALE
-        outcome.content = editGuard.newContent
-      } else {
-        outcome.state = EditGuardState.NORMALIZED
-        outcome.content = fresh.content
-      }
+      const outcome: EditGuardOutcome = judgeEditGuardContent(fresh.content, editGuard)
       result.editOutcome = outcome
       return outcome.state
     }
@@ -488,6 +506,110 @@ export class MergePageResult {
 
   /** 编辑保护楼层的判定结果；本页未命中被编辑楼层或未启用保护时为 null。 */
   editOutcome: EditGuardOutcome | null = null
+}
+
+/**
+ * REPLACE 整页替换应用三态编辑保护的输出。
+ */
+export class ReplaceEditGuardResult {
+  /**
+   * 应用保护后的页面帖子数组：旧缓存命中时为目标楼层替换乐观副本后的新数组，
+   * 其余情况沿用入参数组（不复制）。
+   */
+  posts: PostInfo[] = []
+
+  /** 被编辑楼层的判定结果；页面不含被编辑楼层或未启用保护时为 null（快照继续跨页等待）。 */
+  outcome: EditGuardOutcome | null = null
+
+  /** 实际生效的被编辑楼层：旧缓存为写入提交正文的克隆对象，确认/归一化为服务端对象；未命中为 null。 */
+  effectivePost: PostInfo | null = null
+}
+
+/**
+ * 在 REPLACE 整页替换前应用编辑保护（窗口外编辑跨页进入目标页时使用）。
+ *
+ * 与 `mergePage` 共用 {@link judgeEditGuardContent} 的三态判定：
+ * - 页面不含被编辑 pid：原样返回入参与 posts（outcome 为 null），调用方必须保留编辑
+ *   快照继续等待目标页，不得据此清理快照；
+ * - 旧缓存（STALE）：克隆命中楼层并写入提交正文，返回替换后的新数组，页面窗口与
+ *   数据源显示乐观正文；入参数组与对象均不被修改，不污染共享对象；
+ * - 确认（CONFIRMED）/归一化（NORMALIZED）：沿用服务端对象，outcome.content 为实际
+ *   生效正文，调用方据此同步仍打开的引用弹窗并清理快照。
+ *
+ * @param posts - 服务端返回的一页帖子
+ * @param editGuard - 三态编辑保护；没有待确认编辑时传 undefined
+ * @returns 应用保护后的帖子数组、判定结果与实际生效楼层
+ */
+export function applyReplaceEditGuard(posts: PostInfo[], editGuard?: EditContentGuard): ReplaceEditGuardResult {
+  const result: ReplaceEditGuardResult = new ReplaceEditGuardResult()
+  result.posts = posts
+  if (editGuard === undefined) {
+    return result
+  }
+  for (let i: number = 0; i < posts.length; i++) {
+    const source: PostInfo = posts[i]
+    if (source.pid !== editGuard.pid) {
+      continue
+    }
+    const outcome: EditGuardOutcome = judgeEditGuardContent(source.content, editGuard)
+    let effective: PostInfo = source
+    if (outcome.state === EditGuardState.STALE) {
+      const optimistic: PostInfo = clonePost(source)
+      optimistic.content = editGuard.newContent
+      const replaced: PostInfo[] = posts.slice()
+      replaced[i] = optimistic
+      result.posts = replaced
+      effective = optimistic
+    }
+    result.outcome = outcome
+    result.effectivePost = effective
+    return result
+  }
+  return result
+}
+
+/**
+ * 浅拷贝一个楼层对象（REPLACE 编辑保护命中旧缓存时使用，避免改写服务端共享对象）。
+ *
+ * @param source - 源对象
+ * @returns 新对象（字段引用与源一致，仅 `content` 由调用方覆盖）
+ */
+function clonePost(source: PostInfo): PostInfo {
+  const copy: PostInfo = new PostInfo()
+  copy.tid = source.tid
+  copy.pid = source.pid
+  copy.uiRev = source.uiRev
+  copy.lou = source.lou
+  copy.authorid = source.authorid
+  copy.author = source.author
+  copy.authorKey = source.authorKey
+  copy.subject = source.subject
+  copy.content = source.content
+  copy.vote = source.vote
+  copy.postdate = source.postdate
+  copy.postdatetimestamp = source.postdatetimestamp
+  copy.level = source.level
+  copy.yz = source.yz
+  copy.avatar = source.avatar
+  copy.signature = source.signature
+  copy.attachs = source.attachs
+  copy.comments = source.comments
+  copy.hotReplies = source.hotReplies
+  copy.fromClient = source.fromClient
+  copy.from_client_model = source.from_client_model
+  copy.isanonymous = source.isanonymous
+  copy.alterinfo = source.alterinfo
+  copy.score = source.score
+  copy.score_2 = source.score_2
+  copy.replyTo = source.replyTo
+  copy.isInBlackList = source.isInBlackList
+  copy.userNote = source.userNote
+  copy.isMuted = source.isMuted
+  copy.reputation = source.reputation
+  copy.memberGroup = source.memberGroup
+  copy.postCount = source.postCount
+  copy.muteTime = source.muteTime
+  return copy
 }
 
 /** 刷新触发来源。 */

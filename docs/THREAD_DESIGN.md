@@ -79,20 +79,33 @@ Thread 不是“每次只显示一页”的普通分页页面，而是从任意�
   稳定、组件复用、无可见重建）；未见过的新 pid 仅当该页是"窗口末页且服务端
   总页数未增长"时追加到窗口末尾；`E + 1` 页整页追加并推进窗口。`mergePage`
   不调用 `reset()`，不推进请求代际，也不改变 `S`；提交前调用方必须校验代际。
-- 编辑保护必须同时识别编辑前旧正文与提交的新正文（`mergePage` 的 `EditContentGuard`）：
-  - 服务端正文 === 编辑前旧正文（read.php/CDN 缓存未失效）→ 跳过该楼层覆盖，保留本地
-    乐观正文，不推进 `uiRev`，也不把旧正文同步给引用弹窗；
-  - 服务端正文 === 提交的新正文 → 正常确认覆盖；
-  - 服务端正文既非旧正文也非提交正文（服务端归一化新正文）→ 接受服务端正文覆盖，
-    并按实际生效正文同步仍打开的引用弹窗。
+- 编辑保护必须同时识别编辑前旧正文与提交的新正文（`EditContentGuard`）。三态判定抽为
+  共享纯函数 `judgeEditGuardContent`，`mergePage` 与 REPLACE 整页替换的
+  `applyReplaceEditGuard` 共用，规则只有一处：
+  - 服务端正文 === 编辑前旧正文（read.php/CDN 缓存未失效）→ 旧缓存（STALE）：跳过该
+    楼层覆盖，保留本地乐观正文，不推进 `uiRev`，也不把旧正文同步给引用弹窗；
+  - 服务端正文 === 提交的新正文 → 正常确认（CONFIRMED）覆盖；
+  - 服务端正文既非旧正文也非提交正文（服务端归一化新正文）→ 接受服务端正文覆盖
+    （NORMALIZED），并按实际生效正文同步仍打开的引用弹窗。
   只传 `protectedContent`（pid → 新正文）的旧调用保留为兼容降级：无旧正文可判定时，
-  内容与提交正文不一致一律按旧缓存跳过。编辑快照未确认期间，**所有**可能合并到该
-  楼层的路径（`refreshReplies`、`silentRefreshAfterPost`，包括回复/贴条触发的非 EDIT
-  合并，以及树页 `mergeTreePage` 补页）都必须携带同一保护；确认或接受归一化后清理
-  快照，切帖 / `REPLACE` / 离页时同样清理。树页整帖重抓回退（目标页不匹配、合并被拒、
-  目标缺失等）也要保留 pending edit 保护：服务端仍是旧正文时保留乐观正文，已返回
-  新正文/归一化正文时接受并同步弹窗；主楼 `pid=0` 是合法编辑目标，不得被 `pid>0` 或
-  `target<=0` 判定排除。
+  内容与提交正文不一致一律按旧缓存跳过。编辑快照未确认期间，**所有**可能合并/替换到
+  该楼层的路径（`refreshReplies`、`silentRefreshAfterPost`，包括回复/贴条触发的非
+  EDIT 合并，`loadPosts(REPLACE)` 整页替换，以及树页 `mergeTreePage` 补页）都必须携带
+  同一保护。`loadPosts(REPLACE)` 拿到 `result.posts` 后、`replaceWith` 与建 pane 之前用
+  `applyReplaceEditGuard` 按编辑 pid 查找并处理（窗口外编辑跨页跳转）：
+  - 命中旧缓存 → 克隆命中楼层并写入提交正文，替换 `result.posts` 对应项后建立新窗口/
+    数据源，页面显示乐观正文；入参数组与对象均不被修改，不污染共享对象；快照保留，
+    等待后续确认/归一化；
+  - 命中确认/归一化 → 沿用服务端楼层对象，按实际生效正文 `syncPost` 给仍打开的引用
+    弹窗并清理快照；
+  - 页面不含编辑 pid → 原样进入新窗口，快照跨页保留等待目标页；不得因 REPLACE 开始时
+    的 `invalidateRefresh` 无条件清空快照。
+  清理时机只有：切帖（`onThreadChanged`）、离页（`aboutToDisappear`）/复用入场
+  （`aboutToAppear`）、新编辑覆盖（`handleEditSend`）与确认/归一化收尾；
+  `invalidateRefresh` 只作废刷新 token 与刷新态，不管理编辑快照。树页整帖重抓回退
+  （目标页不匹配、合并被拒、目标缺失等）也要保留 pending edit 保护：服务端仍是旧正文
+  时保留乐观正文，已返回新正文/归一化正文时接受并同步弹窗；主楼 `pid=0` 是合法编辑
+  目标，不得被 `pid>0` 或 `target<=0` 判定排除。
 
 ### 4.1.1 主动刷新（顶部下拉 / 底部下拉 / 刷新按钮）
 
@@ -275,7 +288,14 @@ listPostIndex === managerPostIndex
   静默刷新按三态处理：返回编辑前旧正文（缓存未失效）时跳过覆盖、保留乐观正文；
   返回提交正文时确认；返回既非旧也非新的正文（服务端归一化）时接受服务端正文。
   旧缓存被保护期间不向引用弹窗同步旧正文；归一化被接受或确认后按实际生效正文
-  `syncPost` 给仍打开的弹窗，并清理编辑快照。树页局部合并由
+  `syncPost` 给仍打开的弹窗，并清理编辑快照。编辑目标不在当前 `mgr` 窗口时（引用弹窗
+  编辑窗口外楼层），静默刷新因目标不在窗口不发起请求，编辑快照保留；用户之后跳到该
+  楼层所在页（分页器跳页、「前往查看」、单帖兜底等最终都走 `loadPosts(REPLACE)`）时，
+  整页替换在 `replaceWith`/建 pane 之前用 `applyReplaceEditGuard` 按同一三态纯逻辑处理：
+  命中旧缓存时克隆替换为乐观正文（页面与数据源显示新正文，不改写服务端对象）；命中
+  确认/归一化时接受服务端实际生效正文并 `syncPost` 弹窗、清理快照；该页不含编辑 pid
+  时原样进入新窗口并保留快照继续等待目标页。快照只在切帖 / 离页 / 复用入场 / 新编辑
+  覆盖 / 确认后清理，REPLACE 开始时的 `invalidateRefresh` 不再清空快照。树页局部合并由
   `TreeSubmitContext.oldContent` / 面板 pending edit 保护承载同一语义；目标页缺失、
   合并被拒或合并异常回退 `loadTree(true)` 整帖重抓时保护继续生效（含主楼 `pid=0`）。
 - Toast 的「前往查看」是用户显式的新定位意图：目标 pid 解析链为 post.php 响应
@@ -317,7 +337,7 @@ listPostIndex === managerPostIndex
 
 定位规则：
 
-1. 正文内的同帖引用默认按原逻辑跳转。开启「弹窗查看引用楼层」后，在居中弹窗中显示引用内容，优先复用已加载楼层。弹窗可以继续打开引用，系统返回和点击外部各关闭一层。引用弹窗控制器必须在页面 `@Component` 的方法内构造（`CustomDialogController` 只有在组件上下文中才生效，不能搬进普通导出函数，否则 `open()` 不会弹出弹窗；页面只共享 `QuoteDialogStack` 门面的层登记/关闭/同步与弹窗内容组件），并统一登记在全局活动层注册表，`floatingLayerStore.quoteDialogDepth` 只是活动层数的镜像：首层使用页面遮罩 `scrim`，嵌套层以及叠在其上的回复 / 编辑半模态、AI 任务选择、资料卡让位为 `nestedScrim`。只有真正离开/切换上下文（活动栈变化、切帖、页面销毁、从资料卡进入资料页/主题列表/AI 页、以及 AI 任务入口 `launchAiTask` 发起 `pushUrl` 前）才由 `closeAllActiveQuoteDialogs()` 统一关闭整个引用弹窗栈（`MainPage.onPageHide` 同时覆盖应用切后台/锁屏，不得在这里关闭引用弹窗，否则切后台回来弹窗已被误关）；退出登录/清空浮层（`FloatingLayerStore.clear`）经注册的清理回调先调用 `closeAllActiveQuoteDialogs()` 再清浮层栈，保证活动层注册表与 `quoteDialogDepth` 一致；仅打开资料卡、图片查看器或回复/编辑不关闭，弹窗内 `@` 用户 / 资料卡链接与头像同属非离页路径、保留引用栈。弹窗销毁时 `aboutToDisappear` 幂等移除本层作为自愈。弹窗内编辑成功后把更新后的楼层同步给仍打开的弹窗：静默刷新/补页确认或接受服务端归一化正文后按实际正文再校正一次，旧缓存被保护时不把旧正文同步给弹窗。弹窗内用 `pid + uiRev` 键的 `ForEach` 重建正文子树（`BBCodeContentView` 的分组缓存只在重建时刷新）。弹窗内点赞/踩与投票帖提交均可正常操作：投票成功后页面把点赞状态/分数写入共享投票快照并递增 AppStorage `threadVoteVersion`，页面列表与所有已打开的引用弹窗内 `PostVoteBar` 按 pid 同步；投票帖提交后写入投票快照并递增 `pollVoteVersion`，页面与弹窗内 `PostPoll` 同步票数和已投状态，同时通过 `QuoteDialogPostSync.updateVote` 回写弹窗楼层模型分数。主动刷新/静默合并成功后会以服务端最新 `score/score_2` 与页面当前已投集合对账已存在的投票快照并递增版本号；主楼投票快照存在且 `post.vote` 可解析时用新票数更新并保留 `submitted`，避免刷新后的服务端分数/票数被旧快照盖住；没有快照的 pid 不强制创建。整帖重建（列表页 `REPLACE`、树页 `loadTree`）会先清空会话快照并从服务端重建楼层模型，因此不依赖快照对账；投票帖「未登录」错误只提示，不标记已投、不发布快照（避免把登录失效广播成已投）；登出/清数据（`VoteStore.reset`）与打开/切换帖子时清空会话快照，避免沿用旧会话的乐观状态。回复/编辑保留。系统材质弹窗内的楼层卡片使用自适应前景/中性底色，不复用页面实底配色。离线存档来源下引用头的线上页码按 `archiveStartPage` 换算为存档页序（主楼仅在存档从线上第 1 页起保存时可命中），越界给出明确的未包含提示。
+1. 正文内的同帖引用默认按原逻辑跳转。开启「弹窗查看引用楼层」后，在居中弹窗中显示引用内容，优先复用已加载楼层。弹窗可以继续打开引用，系统返回和点击外部各关闭一层。引用弹窗控制器必须在页面 `@Component` 的方法内构造（`CustomDialogController` 只有在组件上下文中才生效，不能搬进普通导出函数，否则 `open()` 不会弹出弹窗；页面只共享 `QuoteDialogStack` 门面的层登记/关闭/同步与弹窗内容组件），并统一登记在全局活动层注册表，`floatingLayerStore.quoteDialogDepth` 只是活动层数的镜像：首层使用页面遮罩 `scrim`，嵌套层以及叠在其上的回复 / 编辑半模态、AI 任务选择、资料卡让位为 `nestedScrim`。只有真正离开/切换上下文（活动栈变化、切帖、页面销毁、从资料卡进入资料页/主题列表/AI 页、以及 AI 任务入口 `launchAiTask` 发起 `pushUrl` 前）才由 `closeAllActiveQuoteDialogs()` 统一关闭整个引用弹窗栈（`MainPage.onPageHide` 同时覆盖应用切后台/锁屏，不得在这里关闭引用弹窗，否则切后台回来弹窗已被误关）；退出登录/清空浮层（`FloatingLayerStore.clear`）经注册的清理回调先调用 `closeAllActiveQuoteDialogs()` 再清浮层栈，保证活动层注册表与 `quoteDialogDepth` 一致；仅打开资料卡、图片查看器或回复/编辑不关闭，弹窗内 `@` 用户 / 资料卡链接与头像同属非离页路径、保留引用栈。弹窗销毁时 `aboutToDisappear` 幂等移除本层作为自愈。弹窗内编辑成功后把更新后的楼层同步给仍打开的弹窗：静默刷新/补页确认或接受服务端归一化正文后按实际正文再校正一次，旧缓存被保护时不把旧正文同步给弹窗；窗口外编辑跳到目标页的 REPLACE 整页替换同样按三态校正（旧缓存克隆保留乐观正文，确认/归一化回写服务端正文）。弹窗内用 `pid + uiRev` 键的 `ForEach` 重建正文子树（`BBCodeContentView` 的分组缓存只在重建时刷新）。弹窗内点赞/踩与投票帖提交均可正常操作：投票成功后页面把点赞状态/分数写入共享投票快照并递增 AppStorage `threadVoteVersion`，页面列表与所有已打开的引用弹窗内 `PostVoteBar` 按 pid 同步；投票帖提交后写入投票快照并递增 `pollVoteVersion`，页面与弹窗内 `PostPoll` 同步票数和已投状态，同时通过 `QuoteDialogPostSync.updateVote` 回写弹窗楼层模型分数。主动刷新/静默合并成功后会以服务端最新 `score/score_2` 与页面当前已投集合对账已存在的投票快照并递增版本号；主楼投票快照存在且 `post.vote` 可解析时用新票数更新并保留 `submitted`，避免刷新后的服务端分数/票数被旧快照盖住；没有快照的 pid 不强制创建。整帖重建（列表页 `REPLACE`、树页 `loadTree`）会先清空会话快照并从服务端重建楼层模型，因此不依赖快照对账；投票帖「未登录」错误只提示，不标记已投、不发布快照（避免把登录失效广播成已投）；登出/清数据（`VoteStore.reset`）与打开/切换帖子时清空会话快照，避免沿用旧会话的乐观状态。回复/编辑保留。系统材质弹窗内的楼层卡片使用自适应前景/中性底色，不复用页面实底配色。离线存档来源下引用头的线上页码按 `archiveStartPage` 换算为存档页序（主楼仅在存档从线上第 1 页起保存时可命中），越界给出明确的未包含提示。
 2. 从外部路由进入时，先按路由页码请求整页，再在页内按 pid 定位。
 3. 普通整页 `REPLACE` 不携带 pid。当前 NGA 接口在携带 pid 时返回单帖视图，其 `__PAGE`、`__ROWS` 和总页数语义不同，不能用于建立普通连续页窗口。带 pid 的单帖响应若解析出 0 个楼层，语义是目标楼层不存在 / 不可见（`THREAD_FLOOR_MISSING_ERROR`），不是解析失败。
 4. 整页没有目标 pid 时只允许进行一次带 pid 的单帖兜底；`singlePostFallback` 防止循环兜底。
@@ -498,7 +518,8 @@ TITLE_SCROLL_EFFECT_DISTANCE = 20vp
 | 快速跳页后旧页面覆盖新页面 | 旧响应未做请求代际校验 | `REPLACE` 推进代际，提交前比较代际 | 依赖请求返回顺序 |
 | 长按识图后选区永不消失：点图直接进查看器、滚动后文本菜单又回来、点正文文字只把菜单临时藏起来 | `Image` 的 AI 分析没有"清除选取"接口，选区随组件存活；系统只在滚动中临时收起菜单 | 会话登记 + 关一次 `enableAnalyzer` 把分析器整体拆掉（§6.5.1） | 组件内自查（覆盖不到别的楼层与列表滚动）、用 `LongPressGesture` 抢长按（会把系统识图一起掐掉） |
 | 编辑成功后楼层正文不刷新 | LazyForEach 键值只含 pid，内容变化不改变键值，`onDataChange` 不触发组件更新 | 内容变化时递增 `uiRev`（键值 `pid + uiRev`）重建该楼层；静默刷新按编辑保护三态处理：旧缓存跳过、提交正文确认、归一化正文接受 | 只改 `content` 后 `updateAt`（键值不变不刷新）；整体 `replaceAll` 重建（破坏窗口与滚动） |
-| 编辑提交后正文变回旧内容，或服务端归一化正文永远不生效 | 旧实现只拿新正文做保护，任何 `content !== newContent` 都当旧缓存跳过，归一化分支恒不成立；树页 `mergeTreePage` 还把 guard 命中但不同的正文强制改回 guardContent；跨路径/整帖重抓未携带保护，`pid=0` 主楼被 `guardPid>0`/`target<=0` 排除 | `EditContentGuard`/`mergeTreePage` 同时识别旧正文（旧缓存）与服务端归一化正文；编辑快照未确认时 `refreshReplies`、`silentRefreshAfterPost`（含非 EDIT 合并）、树页补页与 `loadTree(true)` 回退都携带同一保护；归一化/确认后按实际正文 `syncPost` 并清理快照，旧缓存被保护时不误同步旧正文；主楼 `pid=0` 正常参与保护与目标判定 | 继续只凭新正文判等并跳过所有不一致正文；只在 EDIT 分支构造保护；用 `pid>0` 判断编辑目标是否存在 |
+| 编辑提交后正文变回旧内容，或服务端归一化正文永远不生效 | 旧实现只拿新正文做保护，任何 `content !== newContent` 都当旧缓存跳过，归一化分支恒不成立；树页 `mergeTreePage` 还把 guard 命中但不同的正文强制改回 guardContent；跨路径/整帖重抓未携带保护，`pid=0` 主楼被 `guardPid>0`/`target<=0` 排除 | `EditContentGuard`/`mergeTreePage` 同时识别旧正文（旧缓存）与服务端归一化正文，三态判定抽为共享纯函数 `judgeEditGuardContent`；编辑快照未确认时 `refreshReplies`、`silentRefreshAfterPost`（含非 EDIT 合并）、`loadPosts(REPLACE)` 的 `applyReplaceEditGuard`、树页补页与 `loadTree(true)` 回退都携带同一保护；归一化/确认后按实际正文 `syncPost` 并清理快照，旧缓存被保护时不误同步旧正文；主楼 `pid=0` 正常参与保护与目标判定 | 继续只凭新正文判等并跳过所有不一致正文；只在 EDIT 分支构造保护；用 `pid>0` 判断编辑目标是否存在；在每次 REPLACE 开始时清空快照 |
+| 引用弹窗编辑窗口外楼层后跳页显示旧缓存正文，或服务端归一化正文回写不了弹窗 | 窗口外编辑时 `silentRefreshAfterPost` 因 `targetIndex<0` 返回；后续 `loadPosts(REPLACE)` 整页替换不经 `mergePage`，旧实现又在每次 REPLACE 的 `invalidateRefresh` 清空 `lastEditSnapshot`，目标页既无旧缓存保护也不会回写弹窗 | `loadPosts(REPLACE)` 在 `replaceWith`/建 pane 前调用 `applyReplaceEditGuard`（与 `mergePage` 共用 `judgeEditGuardContent` 三态判定）：命中旧缓存时克隆替换 `result.posts` 命中项并写入提交正文（不改写服务端对象），页面与数据源显示乐观正文、保留快照；命中确认/归一化时按实际生效楼层 `syncPost` 弹窗并清快照；不含编辑 pid 的 REPLACE 原样提交并保留快照跨页等待。快照只在切帖/离页/复用入场/新编辑覆盖/确认或归一化后清理，`invalidateRefresh` 不再清 | 在每次 REPLACE 开始时清快照；直接原地改写服务端 `result.posts` 污染共享对象；只在 REPLACE 命中后清理而忽略旧缓存需继续等待确认。剩余风险：滑页直接切到已预取 pane（`swipePage` 的 `replaceWith`）与 `APPEND`/`PREPEND` 首次加载目标页等不经过 `loadPosts(REPLACE)` 的路径仍未接入该保护；离线存档编辑因 `silentRefreshAfterPost` 短路没有静默确认，REPLACE 读到的存档旧正文按旧缓存保留乐观正文、快照保留至切帖/离页/新编辑；连续两次编辑且前一次未确认时 `oldContent` 取自弹窗中的乐观正文，旧缓存可能被三态判为归一化 |
 | 点赞/踩成功后数字与颜色不刷新或整层闪烁 | `PostInfo` 非 `@Observed`，分数内部字段变更不能驱动 LazyForEach；父层投票状态更新还可能用旧 `@Prop post.score` 覆盖动作栏 | `PostVoteBar` 在点击事件内先写入局部 `@State`，失败回滚，成功按本次操作语义确认最终状态；移除点赞状态的旧值 `@Watch` 同步；请求期间屏蔽同楼层重复提交 | 点赞路径递增 `uiRev` 或重建包含图片/正文的 `PostItem` |
 | 引用弹窗在资料卡 → 资料页/AI 页后仍残留，上层浮层继续用 `nestedScrim` | `CustomDialog` 不随 `Stack` 页面切换自动关闭；各页面私有栈与 `quoteDialogDepth` 双源 | 全局活动层注册表 + `closeAllActiveQuoteDialogs()` 在活动栈变化、切帖、页面销毁、资料卡离页导航与 AI `pushUrl` 入口前统一关闭；`MainPage.onPageHide` 含切后台/锁屏语义不关闭引用弹窗；`FloatingLayerStore.clear` 经注册清理回调先关弹窗再清栈；弹窗 `aboutToDisappear` 幂等自愈；深度由注册表重算 | 只在单个 `aboutToDisappear` 关闭；在各调用点手工增减深度；在 `onPageHide` 关弹窗；`clear()` 只把深度置 0 不清注册表 |
 | 引用弹窗内编辑后正文仍是旧内容 | `PostItem` 的 `@Prop` 虽更新，但 `BBCodeContentView.nodes` 是普通字段、`cachedGroups` 只在 `aboutToAppear` 生成，弹窗没有 LazyForEach 键重建 | 弹窗 `Scroll` 内用 `ForEach`（键 `pid + uiRev`，附本地替换版本）重建 `renderPost` 子树 | 只替换 `@State post` 指望正文自动刷新；为刷新正文整页重建 |
@@ -532,6 +553,7 @@ hdc shell hilog -x -T ThreadPanel -v time
 | `page-nav request` | 导航来源、目标页、边界修正和旧窗口 |
 | `page-load start/response/commit/end` | 模式、请求页、服务端页、代际、提交窗口和 loading 状态 |
 | `page-load stale` | 旧响应是否被正确丢弃 |
+| `replace-edit-guard` | 窗口外编辑跨页 REPLACE 是否命中被编辑楼层、三态判定状态、目标页与代际 |
 | `list lifecycle` | `List` 的卸载、重新挂载和待定位状态 |
 | `list-nav prepared/schedule/applied` | 定位意图是否在挂载后执行 |
 | `list-nav fallback` | 整页未命中 pid 后是否只发起一次兜底 |
@@ -569,6 +591,7 @@ hdc shell hilog -x -T ThreadPanel -v time
 - 分页器跳到远页后定位页首，再向两侧滚动可继续扩展。
 - pid 路由定位正确；正文引用弹窗保留列表位置，关闭嵌套引用可恢复上一层。
 - 引用页码失效或目标删除时，兜底不循环，分页总数不会被单帖响应永久改写。
+- 引用弹窗编辑不在当前窗口的楼层后跳到其所在页：服务端仍是旧缓存时页面与弹窗保持乐观正文；归一化/确认后页面与弹窗显示服务端实际正文；中途经过不含目标楼层的 REPLACE 页时保护不丢。
 - 快速连续跳页时旧响应不会提交。
 - 空页、全重复页和不足一整页的末页不会导致无限请求。
 - `ThreadNavMode.PAGE` 不触发连续滚动预取和边缘加载。
