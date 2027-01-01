@@ -1021,10 +1021,14 @@ Release 清单内的组件（`Slider` / `Toggle` / `Select`）仍走通用属性
 
 **引用楼层弹窗栈的遮罩是动态读取的**：`QuoteDialogStack.maskColor()` 在每次开层前按全局活动层数
 选择——首层 `scrim`、嵌套层 `nestedScrim`；`floatingLayerStore.quoteDialogDepth` 是该活动层数的
-镜像（由 `QuoteDialogStack` 的全局注册表统一重算，不再由各调用点手工增减）。路由栈变化、
-`MainPage.onPageHide`（`pushUrl` 型 AI 页）与资料卡外部导航前统一调用 `closeAllActiveQuoteDialogs()`，
-弹窗 `aboutToDisappear` 幂等移除本层；仅打开资料卡/图片查看器/回复编辑不关闭，保证 `nestedScrim`
-让位只在引用弹窗确实仍活动时生效（完整契约见 `docs/THREAD_DESIGN.md` §5.3）。
+镜像（由 `QuoteDialogStack` 的全局注册表统一重算，不再由各调用点手工增减）。路由栈变化、切帖、
+页面销毁、资料卡外部导航以及 AI 任务入口 `launchAiTask` 发起 `pushUrl` 前统一调用
+`closeAllActiveQuoteDialogs()`；`MainPage.onPageHide` 同时包含应用切后台/锁屏语义，**不得**在这里
+关闭引用弹窗（否则切后台回来弹窗被误关），只清正文选区。退出登录/清空浮层走
+`FloatingLayerStore.clear()` 时，先经 `QuotedFloorDialog` 注册的清理回调调用 `closeAllActiveQuoteDialogs()`
+（清空注册表并重算深度），再清空浮层栈，store 不反向 import 弹窗模块；弹窗 `aboutToDisappear`
+幂等移除本层。仅打开资料卡/图片查看器/回复编辑不关闭，保证 `nestedScrim` 让位只在引用弹窗确实
+仍活动时生效（完整契约见 `docs/THREAD_DESIGN.md` §5.3）。
 
 至于**为什么同一套材质在暗色下天生更好看**（这是材质物理特性，不是参数没调对）：材质的边缘
 高光、折射、流光**都是亮部细节**，在暗背景上对比度最高；亮色模式下背景内容本身亮度高，模糊

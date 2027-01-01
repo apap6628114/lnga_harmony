@@ -9,6 +9,12 @@ import {
   ThreadRefreshTrigger
 } from '../main/ets/common/managers/ThreadPaginationManager'
 import { PostInfo } from '../main/ets/model/PostInfo'
+import { ThreadNavMode } from '../main/ets/common/constants/Constants'
+import {
+  clampThreadPagingPage,
+  hasThreadPagingModeChanged
+} from '../main/ets/store/settings/domain/ReadingSettings'
+import { floatingLayerStore, FloatingPage } from '../main/ets/store/FloatingLayerStore'
 
 /**
  * 创建分页测试使用的帖子。
@@ -628,6 +634,63 @@ export default function threadPaginationUnitTest(): void {
       expect(manager.loadedPageEnd).assertEqual(6)
       expect(manager.posts.length).assertEqual(3)
       expect(manager.pageOfIndex[2]).assertEqual(6)
+    })
+  })
+
+  describe('threadPagingModeNormalization', (): void => {
+    it('normalizesOnlyWhenEffectiveModeChanges', 0, (): void => {
+      /**
+       * 生效值（navMode / canSwipe）任一改变即需归一化；调用方用 canSwipePage() 把
+       * SEAMLESS 下无效的 swipePageEnabled 变化折叠为 canSwipe 不变（false → false）。
+       */
+      expect(hasThreadPagingModeChanged(
+        ThreadNavMode.SEAMLESS, false, ThreadNavMode.SEAMLESS, false)).assertFalse()
+      expect(hasThreadPagingModeChanged(
+        ThreadNavMode.SEAMLESS, false, ThreadNavMode.PAGE, false)).assertTrue()
+      expect(hasThreadPagingModeChanged(
+        ThreadNavMode.PAGE, false, ThreadNavMode.PAGE, true)).assertTrue()
+      expect(hasThreadPagingModeChanged(
+        ThreadNavMode.PAGE, true, ThreadNavMode.SEAMLESS, false)).assertTrue()
+      expect(hasThreadPagingModeChanged(
+        ThreadNavMode.PAGE, true, ThreadNavMode.PAGE, true)).assertFalse()
+    })
+
+    it('clampsCurrentDisplayPageIntoValidRange', 0, (): void => {
+      /** 归一化重建以当前 displayPage 为目标；越界与无有效窗口时收敛到合法页。 */
+      expect(clampThreadPagingPage(3, 8)).assertEqual(3)
+      expect(clampThreadPagingPage(9, 8)).assertEqual(8)
+      expect(clampThreadPagingPage(0, 8)).assertEqual(1)
+      expect(clampThreadPagingPage(-2, 8)).assertEqual(1)
+      expect(clampThreadPagingPage(2, 0)).assertEqual(1)
+    })
+  })
+
+  describe('floatingLayerQuoteCleanup', (): void => {
+    it('clearsQuoteLayersBeforeDroppingStack', 0, (): void => {
+      /**
+       * `clear()` 必须先调用注册的引用弹窗清理回调（真实模块注册为 closeAll），再清空浮层栈；
+       * 回调未注册时才兜底把 quoteDialogDepth 归零。
+       */
+      let cleanupCalls: number = 0
+      let depthSeenByCleanup: number = -1
+      floatingLayerStore.setQuoteDialogCleanup((): void => {
+        cleanupCalls++
+        depthSeenByCleanup = floatingLayerStore.quoteDialogDepth
+        /* 模拟注册表 closeAll：整表清空后重算深度镜像为 0。 */
+        floatingLayerStore.quoteDialogDepth = 0
+      })
+      floatingLayerStore.push(FloatingPage.IMAGE_VIEWER)
+      floatingLayerStore.quoteDialogDepth = 2
+      floatingLayerStore.clear()
+      expect(cleanupCalls).assertEqual(1)
+      expect(depthSeenByCleanup).assertEqual(2)
+      expect(floatingLayerStore.size).assertEqual(0)
+      expect(floatingLayerStore.quoteDialogDepth).assertEqual(0)
+
+      floatingLayerStore.setQuoteDialogCleanup(null)
+      floatingLayerStore.quoteDialogDepth = 3
+      floatingLayerStore.clear()
+      expect(floatingLayerStore.quoteDialogDepth).assertEqual(0)
     })
   })
 }

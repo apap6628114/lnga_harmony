@@ -25,9 +25,11 @@ import { DomainSpec } from '../common/persistence/PersistenceTypes'
 import {
   KEY_COLUMN_RATIO_MODE,
   KEY_DEBUG_MODE,
+  KEY_THREAD_PAGING_VERSION,
   KEY_USE_INTERNAL_WEBVIEW
 } from '../common/constants/AppStorageKeys'
 import { SettingsStorageEntry, SettingsStorageProjection } from '../common/utils/SettingsStorageProjection'
+import { bumpAppStorageVersion } from '../common/utils/AppStorageVersion'
 
 
 /**
@@ -190,6 +192,13 @@ export class SettingsStore extends BaseStore<SettingsState> {
     for (let i: number = 0; i < entries.length; i++) {
       AppStorage.setOrCreate(entries[i].key, entries[i].value)
     }
+    /*
+     * `threadNavMode` / `swipePageEnabled` 不投影为独立键（消费方直接读 appStore.settings），
+     * 但已挂载/被路由栈保留的 ThreadPanel 必须感知变化：设置 setter 各自递增版本；加载存档
+     * （loadUserSettings）与清空重置（reset）绕过 setter，统一发布时补一次，保证清空数据后
+     * 分页窗口按默认模式收敛（版本键定义见 AppStorageKeys）。
+     */
+    bumpAppStorageVersion(KEY_THREAD_PAGING_VERSION)
   }
 
   // ============== 设置域 setter ==============

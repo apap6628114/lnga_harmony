@@ -1,5 +1,38 @@
 import { SettingsContext } from '../SettingsContext'
 import { SettingsState } from '../SettingsState'
+import { KEY_THREAD_PAGING_VERSION } from '../../../common/constants/AppStorageKeys'
+import { bumpAppStorageVersion } from '../../../common/utils/AppStorageVersion'
+
+/**
+ * 判断与分页结构有关的生效模式是否真正改变（纯函数，不读写 AppStorage）。
+ *
+ * `canSwipe` 是「是否处于滑页翻页」的生效值（`threadNavMode === PAGE && swipePageEnabled`），
+ * 因此 SEAMLESS 下切换 `swipePageEnabled` 不会让 canSwipe 变化，不会被误判为需要重建窗口。
+ *
+ * @param prevNavMode - 上次生效的楼层导航模式
+ * @param prevCanSwipe - 上次生效的是否滑页翻页
+ * @param nextNavMode - 新的楼层导航模式
+ * @param nextCanSwipe - 新的是否滑页翻页
+ * @returns 是否需要归一化当前分页窗口
+ */
+export function hasThreadPagingModeChanged(prevNavMode: string, prevCanSwipe: boolean,
+  nextNavMode: string, nextCanSwipe: boolean): boolean {
+  return prevNavMode !== nextNavMode || prevCanSwipe !== nextCanSwipe
+}
+
+/**
+ * 把当前显示页钳制到服务端有效页范围（纯函数）。
+ *
+ * @param displayPage - 当前显示页
+ * @param totalPages - 服务端总页数（<=0 表示尚无有效窗口）
+ * @returns 1..max(totalPages, 1) 范围内的目标页
+ */
+export function clampThreadPagingPage(displayPage: number, totalPages: number): number {
+  if (totalPages <= 0) return 1
+  if (displayPage < 1) return 1
+  if (displayPage > totalPages) return totalPages
+  return displayPage
+}
 
 /**
  * 阅读设置域子 store。
@@ -15,13 +48,18 @@ export class ReadingSettings {
   }
 
   setSwipePageEnabled(v: boolean): void {
+    const changed: boolean = this.ctx.state.swipePageEnabled !== v
     this.ctx.state.swipePageEnabled = v
     this.ctx.persist()
+    /* 运行中切换需通知已挂载（含被活动栈保留/隐藏）的 ThreadPanel 归一化分页窗口。 */
+    if (changed) bumpAppStorageVersion(KEY_THREAD_PAGING_VERSION)
   }
 
   setThreadNavMode(v: string): void {
+    const changed: boolean = this.ctx.state.threadNavMode !== v
     this.ctx.state.threadNavMode = v
     this.ctx.persist()
+    if (changed) bumpAppStorageVersion(KEY_THREAD_PAGING_VERSION)
   }
 
   /** 设置帖子阅读样式（`ThreadRenderMode.LIST` / `ThreadRenderMode.TREE`，仅作默认值） */

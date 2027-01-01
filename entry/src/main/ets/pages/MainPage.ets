@@ -342,15 +342,15 @@ struct MainPage {
 
   /**
    * 路由 `pushUrl` 打开外部页面（如 AI 总结）时本页只隐藏、不销毁：
-   * 统一收掉正文选区与引用弹窗栈，避免返回后残留旧选区或悬浮弹窗。
+   * 只统一收掉正文选区，避免返回后残留旧选区。
+   *
+   * 注意：平台在应用切后台/锁屏时同样会触发 `onPageHide`；引用弹窗属于用户当前阅读
+   * 上下文，不能在这里关闭（否则切后台/锁屏回来弹窗已被误关）。需要离页的 `pushUrl`
+   * 入口（ThreadPanel / ThreadTreePanel / ProfileCardPopup 的 `launchAiTask`）已在发起
+   * 跳转前主动调用 `closeAllActiveQuoteDialogs()`；活动栈变化与页面销毁路径另有统一关闭。
    */
   onPageHide(): void {
     dismissContentSelections()
-    /*
-     * `pushUrl` 型页面（AI 总结 / AI 对话）不改变 `ActivityStack`，只能在这里统一关闭
-     * 引用弹窗栈；否则返回后弹窗仍覆盖在新页面上、quoteDialogDepth 继续污染遮罩让位。
-     */
-    closeAllActiveQuoteDialogs()
   }
 
   build() {

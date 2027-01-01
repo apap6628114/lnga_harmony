@@ -47,7 +47,7 @@ Thread 不是“每次只显示一页”的普通分页页面，而是从任意�
 4. 接近窗口末端时追加下一页，接近窗口开头时前插上一页；两种加载互不阻塞。
 5. 前插不能改变用户正在阅读内容的屏幕位置。
 6. 任意一次 `REPLACE` 后，旧请求、旧定位任务和旧前插事务均不能影响新窗口。
-7. `ThreadNavMode.PAGE` 可选开启左右滑动（默认关闭）。开启后，当前页与前后相邻页各自持有列表和滚动控制器（**一页一 List**），滑动完成后直接切换交互归属。管理器窗口在滑页模式下始终只含当前 pane 页；已回收的页面按楼层 pid、视口偏移与短尾补白恢复（首次挂载无论是否活动页都恢复）。当前页完成定位后才在后台准备相邻页，且不得为已加载页或已有同页 pane 重复准备。
+7. `ThreadNavMode.PAGE` 可选开启左右滑动（默认关闭）。开启后，当前页与前后相邻页各自持有列表和滚动控制器（**一页一 List**），滑动完成后直接切换交互归属。管理器窗口在滑页模式下始终只含当前 pane 页；已回收的页面按楼层 pid、视口偏移与短尾补白恢复（首次挂载无论是否活动页都恢复）。当前页完成定位后才在后台准备相邻页，且不得为已加载页或已有同页 pane 重复准备。运行中切换楼层导航模式或左右滑动开关（设置页修改后返回、页面被活动栈保留/隐藏）必须按 §4.4 的热切换规则把窗口收敛为新模式下的当前页单页结构。
 
 ## 3. 状态所有权
 
@@ -194,6 +194,31 @@ listPostIndex === managerPostIndex
 - 底部刷新/静默合并不得把新增后续页追加进当前活动 pane，`onScrollIndex` 也不再通过改写
   `pane.page` 或重建驻留 pane 来「跟随」多页窗口。
 
+滑页锚点恢复的健壮性约束：
+
+- 恢复锚点的两个 `setTimeout`（0ms / 20ms）除 `pane.mounted` 与 `pendingRestore` 外，必须校验
+  页面级恢复代际 `paneRestoreToken`；该代际在 `REPLACE`、切帖、离页与清 pane（`clearSwipePages`）
+  时递增，避免离开或重建后旧定时器改写 `lastScroll*`、`displayPage` 或调度进度。
+- 锚点 `pid` 不在新 pane（被删除 / 被过滤 / 服务端改版）时：若该 pane 是活动页，必须重置
+  `lastScrollStart/Center/End`、`displayPage = pane.page` 与 `resumeSpace`（pane 的 `space` 归零），
+  再恢复边缘协调与进度记录，不得沿用旧页索引。
+
+运行中热切换（设置页修改 `threadNavMode` / `swipePageEnabled`，页面被活动栈保留/隐藏时同样生效）：
+
+- `ReadingSettings.setThreadNavMode` / `setSwipePageEnabled` 在生效值改变时递增 AppStorage
+  `threadPagingVersion`；`SettingsStore` 的加载与 `reset`（清空本地数据）统一发布时也递增，
+  覆盖绕过 setter 的路径。
+- `ThreadPanel` 以 `@StorageProp('threadPagingVersion') @Watch` 监听，只在「上次生效的
+  navMode / canSwipe」真正变化时归一化；`canSwipe = swipePageEnabled && threadNavMode === PAGE`，
+  因此 SEAMLESS 下切换 `swipePageEnabled` 不触发重建。初始挂载/同步阶段只记录基线，不触发。
+- 归一化：作废在途刷新与进度调度，清空 `panes` / `pageRequests` / `pagePositions`（与
+  `clearSwipePages` 同时递增 `paneRestoreToken`、`resumeTicket`），再按当前 `displayPage`
+  （钳制到 `1..totalPages`）调用 `loadPosts(REPLACE)` 重建单页窗口；加载中（挂起的 REPLACE
+  本身会构建单页窗口）与错误态不重复发请求。
+- 由此 SEAMLESS→PAGE+swipe 后管理器窗口只剩当前页，`preparePane` 不会因 `isPageLoaded`
+  拒绝相邻页；PAGE→SEAMLESS 后邻页 pane 已被清除，不会与连续窗口重叠。隐藏页面在后台完成
+  重建，返回时处于一致的当前页。
+
 ### 4.5 `PREPEND` 是显式锚点事务
 
 `maintainVisibleContentPosition(true)` 已启用，但当前实现仍以显式 pid 锚点恢复作为前插事务，不能只依赖框架的自动保持。
@@ -215,6 +240,18 @@ listPostIndex === managerPostIndex
 6. 再下一帧更新可见索引与显示页，结束事务并重新协调边缘加载。
 
 锚点 pid 丢失、未插入新帖子或新 `REPLACE` 开始时必须取消事务。
+
+### 4.6 生命周期收尾与异步守卫
+
+- 离页（`aboutToDisappear`）与切帖（`onThreadChanged`）必须**先** `recordReadingProgress()`，
+  **再** `clearSwipePages()`：`clearSwipePages` 会让 `isActivePaneRestoring()` 立即变假，
+  先清再记会把锚点恢复 20ms 窗口内的旧/默认索引写成真实进度；同时 `clearSwipePages` 递增
+  `paneRestoreToken` / `resumeTicket`，旧定时器与旧滚动回顶事务随之作废。
+- `restorePaneAnchor` 的 0ms / 20ms 定时器除 `pane.mounted` / `pendingRestore` 外必须校验
+  `paneRestoreToken`；仅靠 `pane.mounted` 无法阻止离页/切帖/重建后旧定时器改写状态。
+- 投票记录异步加载（`loadPersistedVotes`）在 `await` 前捕获 `voteLoadToken`、`tid` 与 `uid`；
+  `onThreadChanged` / `aboutToDisappear` 递增 token；`await` 后任一不匹配或已登出即丢弃，
+  避免快速切帖时旧帖 `votedUpPids` / `votedDownPids` 覆盖新帖并算错 VoteSync 的 delta。
 
 ## 5. 导航和加载流程
 
@@ -280,7 +317,7 @@ listPostIndex === managerPostIndex
 
 定位规则：
 
-1. 正文内的同帖引用默认按原逻辑跳转。开启「弹窗查看引用楼层」后，在居中弹窗中显示引用内容，优先复用已加载楼层。弹窗可以继续打开引用，系统返回和点击外部各关闭一层。引用弹窗控制器必须在页面 `@Component` 的方法内构造（`CustomDialogController` 只有在组件上下文中才生效，不能搬进普通导出函数，否则 `open()` 不会弹出弹窗；页面只共享 `QuoteDialogStack` 门面的层登记/关闭/同步与弹窗内容组件），并统一登记在全局活动层注册表，`floatingLayerStore.quoteDialogDepth` 只是活动层数的镜像：首层使用页面遮罩 `scrim`，嵌套层以及叠在其上的回复 / 编辑半模态、AI 任务选择、资料卡让位为 `nestedScrim`。只有真正离开/切换上下文（活动栈变化、`pushUrl` 页面隐藏、切帖、从资料卡进入资料页/主题列表/AI 页）才由 `closeAllActiveQuoteDialogs()` 统一关闭整个引用弹窗栈；仅打开资料卡、图片查看器或回复/编辑不关闭，弹窗内 `@` 用户 / 资料卡链接与头像同属非离页路径、保留引用栈。弹窗销毁时 `aboutToDisappear` 幂等移除本层作为自愈。弹窗内编辑成功后把更新后的楼层同步给仍打开的弹窗：静默刷新/补页确认或接受服务端归一化正文后按实际正文再校正一次，旧缓存被保护时不把旧正文同步给弹窗。弹窗内用 `pid + uiRev` 键的 `ForEach` 重建正文子树（`BBCodeContentView` 的分组缓存只在重建时刷新）。弹窗内点赞/踩与投票帖提交均可正常操作：投票成功后页面把点赞状态/分数写入共享投票快照并递增 AppStorage `threadVoteVersion`，页面列表与所有已打开的引用弹窗内 `PostVoteBar` 按 pid 同步；投票帖提交后写入投票快照并递增 `pollVoteVersion`，页面与弹窗内 `PostPoll` 同步票数和已投状态，同时通过 `QuoteDialogPostSync.updateVote` 回写弹窗楼层模型分数。主动刷新/静默合并成功后会以服务端最新 `score/score_2` 与页面当前已投集合对账已存在的投票快照并递增版本号；主楼投票快照存在且 `post.vote` 可解析时用新票数更新并保留 `submitted`，避免刷新后的服务端分数/票数被旧快照盖住；没有快照的 pid 不强制创建。整帖重建（列表页 `REPLACE`、树页 `loadTree`）会先清空会话快照并从服务端重建楼层模型，因此不依赖快照对账；投票帖「未登录」错误只提示，不标记已投、不发布快照（避免把登录失效广播成已投）；登出/清数据（`VoteStore.reset`）与打开/切换帖子时清空会话快照，避免沿用旧会话的乐观状态。回复/编辑保留。系统材质弹窗内的楼层卡片使用自适应前景/中性底色，不复用页面实底配色。离线存档来源下引用头的线上页码按 `archiveStartPage` 换算为存档页序（主楼仅在存档从线上第 1 页起保存时可命中），越界给出明确的未包含提示。
+1. 正文内的同帖引用默认按原逻辑跳转。开启「弹窗查看引用楼层」后，在居中弹窗中显示引用内容，优先复用已加载楼层。弹窗可以继续打开引用，系统返回和点击外部各关闭一层。引用弹窗控制器必须在页面 `@Component` 的方法内构造（`CustomDialogController` 只有在组件上下文中才生效，不能搬进普通导出函数，否则 `open()` 不会弹出弹窗；页面只共享 `QuoteDialogStack` 门面的层登记/关闭/同步与弹窗内容组件），并统一登记在全局活动层注册表，`floatingLayerStore.quoteDialogDepth` 只是活动层数的镜像：首层使用页面遮罩 `scrim`，嵌套层以及叠在其上的回复 / 编辑半模态、AI 任务选择、资料卡让位为 `nestedScrim`。只有真正离开/切换上下文（活动栈变化、切帖、页面销毁、从资料卡进入资料页/主题列表/AI 页、以及 AI 任务入口 `launchAiTask` 发起 `pushUrl` 前）才由 `closeAllActiveQuoteDialogs()` 统一关闭整个引用弹窗栈（`MainPage.onPageHide` 同时覆盖应用切后台/锁屏，不得在这里关闭引用弹窗，否则切后台回来弹窗已被误关）；退出登录/清空浮层（`FloatingLayerStore.clear`）经注册的清理回调先调用 `closeAllActiveQuoteDialogs()` 再清浮层栈，保证活动层注册表与 `quoteDialogDepth` 一致；仅打开资料卡、图片查看器或回复/编辑不关闭，弹窗内 `@` 用户 / 资料卡链接与头像同属非离页路径、保留引用栈。弹窗销毁时 `aboutToDisappear` 幂等移除本层作为自愈。弹窗内编辑成功后把更新后的楼层同步给仍打开的弹窗：静默刷新/补页确认或接受服务端归一化正文后按实际正文再校正一次，旧缓存被保护时不把旧正文同步给弹窗。弹窗内用 `pid + uiRev` 键的 `ForEach` 重建正文子树（`BBCodeContentView` 的分组缓存只在重建时刷新）。弹窗内点赞/踩与投票帖提交均可正常操作：投票成功后页面把点赞状态/分数写入共享投票快照并递增 AppStorage `threadVoteVersion`，页面列表与所有已打开的引用弹窗内 `PostVoteBar` 按 pid 同步；投票帖提交后写入投票快照并递增 `pollVoteVersion`，页面与弹窗内 `PostPoll` 同步票数和已投状态，同时通过 `QuoteDialogPostSync.updateVote` 回写弹窗楼层模型分数。主动刷新/静默合并成功后会以服务端最新 `score/score_2` 与页面当前已投集合对账已存在的投票快照并递增版本号；主楼投票快照存在且 `post.vote` 可解析时用新票数更新并保留 `submitted`，避免刷新后的服务端分数/票数被旧快照盖住；没有快照的 pid 不强制创建。整帖重建（列表页 `REPLACE`、树页 `loadTree`）会先清空会话快照并从服务端重建楼层模型，因此不依赖快照对账；投票帖「未登录」错误只提示，不标记已投、不发布快照（避免把登录失效广播成已投）；登出/清数据（`VoteStore.reset`）与打开/切换帖子时清空会话快照，避免沿用旧会话的乐观状态。回复/编辑保留。系统材质弹窗内的楼层卡片使用自适应前景/中性底色，不复用页面实底配色。离线存档来源下引用头的线上页码按 `archiveStartPage` 换算为存档页序（主楼仅在存档从线上第 1 页起保存时可命中），越界给出明确的未包含提示。
 2. 从外部路由进入时，先按路由页码请求整页，再在页内按 pid 定位。
 3. 普通整页 `REPLACE` 不携带 pid。当前 NGA 接口在携带 pid 时返回单帖视图，其 `__PAGE`、`__ROWS` 和总页数语义不同，不能用于建立普通连续页窗口。带 pid 的单帖响应若解析出 0 个楼层，语义是目标楼层不存在 / 不可见（`THREAD_FLOOR_MISSING_ERROR`），不是解析失败。
 4. 整页没有目标 pid 时只允许进行一次带 pid 的单帖兜底；`singlePostFallback` 防止循环兜底。
@@ -463,7 +500,7 @@ TITLE_SCROLL_EFFECT_DISTANCE = 20vp
 | 编辑成功后楼层正文不刷新 | LazyForEach 键值只含 pid，内容变化不改变键值，`onDataChange` 不触发组件更新 | 内容变化时递增 `uiRev`（键值 `pid + uiRev`）重建该楼层；静默刷新按编辑保护三态处理：旧缓存跳过、提交正文确认、归一化正文接受 | 只改 `content` 后 `updateAt`（键值不变不刷新）；整体 `replaceAll` 重建（破坏窗口与滚动） |
 | 编辑提交后正文变回旧内容，或服务端归一化正文永远不生效 | 旧实现只拿新正文做保护，任何 `content !== newContent` 都当旧缓存跳过，归一化分支恒不成立；树页 `mergeTreePage` 还把 guard 命中但不同的正文强制改回 guardContent；跨路径/整帖重抓未携带保护，`pid=0` 主楼被 `guardPid>0`/`target<=0` 排除 | `EditContentGuard`/`mergeTreePage` 同时识别旧正文（旧缓存）与服务端归一化正文；编辑快照未确认时 `refreshReplies`、`silentRefreshAfterPost`（含非 EDIT 合并）、树页补页与 `loadTree(true)` 回退都携带同一保护；归一化/确认后按实际正文 `syncPost` 并清理快照，旧缓存被保护时不误同步旧正文；主楼 `pid=0` 正常参与保护与目标判定 | 继续只凭新正文判等并跳过所有不一致正文；只在 EDIT 分支构造保护；用 `pid>0` 判断编辑目标是否存在 |
 | 点赞/踩成功后数字与颜色不刷新或整层闪烁 | `PostInfo` 非 `@Observed`，分数内部字段变更不能驱动 LazyForEach；父层投票状态更新还可能用旧 `@Prop post.score` 覆盖动作栏 | `PostVoteBar` 在点击事件内先写入局部 `@State`，失败回滚，成功按本次操作语义确认最终状态；移除点赞状态的旧值 `@Watch` 同步；请求期间屏蔽同楼层重复提交 | 点赞路径递增 `uiRev` 或重建包含图片/正文的 `PostItem` |
-| 引用弹窗在资料卡 → 资料页/AI 页后仍残留，上层浮层继续用 `nestedScrim` | `CustomDialog` 不随 `Stack` 页面切换自动关闭；各页面私有栈与 `quoteDialogDepth` 双源 | 全局活动层注册表 + `closeAllActiveQuoteDialogs()` 在活动栈变化、`onPageHide`、资料卡离页导航前统一关闭；弹窗 `aboutToDisappear` 幂等自愈；深度由注册表重算 | 只在单个 `aboutToDisappear` 关闭；在各调用点手工增减深度 |
+| 引用弹窗在资料卡 → 资料页/AI 页后仍残留，上层浮层继续用 `nestedScrim` | `CustomDialog` 不随 `Stack` 页面切换自动关闭；各页面私有栈与 `quoteDialogDepth` 双源 | 全局活动层注册表 + `closeAllActiveQuoteDialogs()` 在活动栈变化、切帖、页面销毁、资料卡离页导航与 AI `pushUrl` 入口前统一关闭；`MainPage.onPageHide` 含切后台/锁屏语义不关闭引用弹窗；`FloatingLayerStore.clear` 经注册清理回调先关弹窗再清栈；弹窗 `aboutToDisappear` 幂等自愈；深度由注册表重算 | 只在单个 `aboutToDisappear` 关闭；在各调用点手工增减深度；在 `onPageHide` 关弹窗；`clear()` 只把深度置 0 不清注册表 |
 | 引用弹窗内编辑后正文仍是旧内容 | `PostItem` 的 `@Prop` 虽更新，但 `BBCodeContentView.nodes` 是普通字段、`cachedGroups` 只在 `aboutToAppear` 生成，弹窗没有 LazyForEach 键重建 | 弹窗 `Scroll` 内用 `ForEach`（键 `pid + uiRev`，附本地替换版本）重建 `renderPost` 子树 | 只替换 `@State post` 指望正文自动刷新；为刷新正文整页重建 |
 | 离线存档引用弹窗查错页，或主楼提示不存在 | 引用头携带的是线上页码，`getSavedThreadResult` 却按存档页序读取 | 调用方传 `archiveStartPage`（存档 `startPage`），按 `archivePage = onlinePage - startPage + 1` 换算；主楼仅在存档从线上第 1 页起保存时可命中，越界明确提示未包含 | 把线上页码直接当存档页序；把存档页序写回引用头 |
 | 引用弹窗内点赞/投票与页面实例状态分叉 | 弹窗复用完整可交互 `PostItem`，两边各持局部乐观状态 | 共享投票快照（`threadVoteVersion`）同步点赞/踩与分数，并通过 `QuoteDialogPostSync.updateVote` 回写弹窗楼层模型；投票帖用共享快照（`pollVoteVersion`）同步票数与已投状态；主动刷新/静默合并后用服务端分数与页面已投集合对账已有快照并递增版本号，主楼投票快照保留 `submitted` 更新票数；切帖/登出/清数据清空快照 | 用只读属性禁用互动（用户明确要求弹窗可正常点赞/踩与投票）；只放开按钮不做跨实例同步 |
@@ -472,8 +509,13 @@ TITLE_SCROLL_EFFECT_DISTANCE = 20vp
 | 非末页刷新按钮只改总页数、内容不更新 | 旧 `refreshReplies` 在非末页 `updatePageCount` 后直接 break，响应被丢弃 | 按 `resolveRefreshPlan` 刷新可见页，`mergePage` 原地更新数据源与页数 | 请求后仅同步 `totalPages`；无请求时静默返回 |
 | 滑页末页刷新/静默刷新后出现重复或重叠 pane、回退丢位置 | 把新增后续页追加进当前活动 pane，mgr 跨多页而 pane 单页；`restoreNeighbor` 只在非活动 pane 的 `onAppear` 调用 | 滑页/传统翻页只原地更新当前 pane 页并同步 `totalPages`，新页独立 pane warm/prepare 且防重；新增 `pendingRestore` 首次挂载无论 active 都恢复，保存/恢复 `space`，恢复前不写进度 | `onScrollIndex` 回写 `pane.page` 重建驻留 pane；依赖默认 start=0；只恢复非活动 pane |
 | 旧刷新请求清掉新会话的刷新态或边缘提示 | 旧请求 `finally` 无条件清 `refreshingReplies` / `busyEdge` | `refreshToken` 在 REPLACE/切帖/离页递增并立即清状态，旧请求 finally 与 `handleListTouch` 清理按 token 守卫 | 只按分页代际判断；固定延时 |
-| 斜向滑动两个方向都不响应 | `ReadingGesture` 方向锁定比例与 `updateSlide` 位移阈值不一致 | 共用 `isHorizontalSwipeDrag`（横移绝对值至少为纵移的 1.4 倍）判定横向，否则归入纵向 | 两处各写一套阈值 |
+| 斜向滑动两个方向都不响应 | `ReadingGesture` 方向锁定比例与 `updateSlide` 位移阈值不一致 | 共用 `isHorizontalSwipeDrag`（横移绝对值至少为纵移的 1.4 倍）判定横向，否则归入纵向；`vertical` 分支的 pull 直接按 top/bottom 计算，不再叠加 1.3 倍轴向阈值 | 两处各写一套阈值；在 vertical 分支保留 1.3 门槛 |
 | 正文代码块/宽表无法横向滚动，手势被滑页抢走 | 父级 List 使用 `priorityGesture` 抢占子级内层横向 `Scroll` | 父级改用普通 `.gesture(...)`，默认子级优先，方向仲裁决定翻页或内层滚动 | 全局关闭滑页；移除内层 Scroll |
+| 运行中切换楼层导航/左右滑动后滑页失败或邻页 pane 重叠 | 无缝窗口跨多页时 `preparePane` 被 `isPageLoaded` 拒绝；滑页残留邻页 pane 在无缝模式重叠 | 设置生效值改变递增 `threadPagingVersion`；`ThreadPanel` `@StorageProp @Watch` 对比上次生效 navMode/canSwipe（初始挂载只记基线），作废刷新/清 panes/锚点/请求并按当前 `displayPage`（clamp）`loadPosts(REPLACE)` 重建单页窗口；隐藏页面同样处理 | 只改设置不重建窗口；用 `mgr.isPageLoaded` 跳过重建；在 `onPageHide` 或 `aboutToAppear` 时暴力重载 |
+| 恢复锚点 20ms 窗口内离页记错页，或离页后定时器改写状态 | `aboutToDisappear` 先清 pane 使 `isActivePaneRestoring()` 变假；恢复定时器只检查 `pane.mounted` | 先 `recordReadingProgress` 再 `clearSwipePages`；恢复定时器同时校验页面级 `paneRestoreToken`（REPLACE/切帖/离页/清 pane 递增）；锚点 pid 不在新 pane 时活动页重置 lastScrollStart/Center/End、displayPage、resumeSpace 并重新协调/记进度 | 先清 pane 再记进度；仅凭 `pane.mounted` 判活；沿用旧页索引 |
+| 快速切帖后新帖点赞状态被旧帖记录覆盖，VoteSync delta 算错 | `loadPersistedVotes` 在 `await` 后直接写 `votedUpPids/votedDownPids`，无切帖/离页代际守卫 | await 前捕获 `voteLoadToken`/`tid`/`uid`，`onThreadChanged`/`aboutToDisappear` 递增 token；返回后任一不匹配或已登出即丢弃 | 只比较 tid 不设 token；在 `await` 后读 `this.threadTid` |
+| 切后台/锁屏回来引用弹窗被关闭 | 平台 `onPageHide` 同时表示应用进入后台，旧实现在此关闭引用弹窗栈 | `MainPage.onPageHide` 只清选区；实际离页入口（AI `pushUrl` 的 `launchAiTask`、资料卡外部导航、活动栈变化、切帖、页面销毁）各自/统一关闭 | 在 `onPageHide` 关闭引用弹窗（会误切后台/锁屏） |
+| 退出登录/清空浮层后引用弹窗注册表仍残留活动层 | `FloatingLayerStore.clear()` 直接置 `quoteDialogDepth = 0`，但注册表仍持有层 | `FloatingLayerStore.setQuoteDialogCleanup` 由 `QuotedFloorDialog` 模块注册，`clear()` 先调用 `closeAll()`（清注册表并重算深度）再清 stack；store 不反向 import UI | 由 store 直接 import 弹窗注册表；只置深度不关弹窗 |
 
 ## 8. 诊断与日志
 
@@ -496,6 +538,7 @@ hdc shell hilog -x -T ThreadPanel -v time
 | `quote-jump local` | 已加载目标是否走零请求页内定位 |
 | `prepend-anchor prepared/restore/applied` | pid、前后索引、原 y、恢复偏移和代际 |
 | `pane-anchor restore` | 滑页回退恢复的页码、pid、锚点 index 与短尾补白 space |
+| `paging-mode normalize/defer` | 运行中切换翻页模式后的目标页、当前 displayPage、总页数与是否因加载中延后重建 |
 | `page-edge next/previous` | 哪个可见范围触发了哪一相邻页 |
 | `prefetch start/end` | 预取范围是否属于当前代际和窗口两侧 |
 
@@ -506,7 +549,7 @@ hdc shell hilog -x -T ThreadPanel -v time
 ### 9.1 自动验证
 
 - API 26 debug HAP 构建通过。
-- `ThreadPaginationUnit.test.ets` 通过，至少覆盖：相邻页提交、非相邻页拒绝、空页推进、pid 去重、双向扩展保持同代际；刷新计划（顶部/底部/按钮在无缝与滑页模式下的目标页与扩展策略）、`updatePageCount` 只增不减且不移动窗口、`mergePage` 刷新边界（窗口内页原地更新不追加、滑页末页刷新只同步总页数不推进窗口、无缝末页才追加相邻新页）。
+- `ThreadPaginationUnit.test.ets` 通过，至少覆盖：相邻页提交、非相邻页拒绝、空页推进、pid 去重、双向扩展保持同代际；刷新计划（顶部/底部/按钮在无缝与滑页模式下的目标页与扩展策略）、`updatePageCount` 只增不减且不移动窗口、`mergePage` 刷新边界（窗口内页原地更新不追加、滑页末页刷新只同步总页数不推进窗口、无缝末页才追加相邻新页）；运行中热切换的纯逻辑（生效模式变化判定与当前显示页钳制）。
 - 修改分页管理器时，新增或变更的不变量必须有对应单元测试；仅更新本文不算验证。
 
 ### 9.2 设备或模拟器验证
@@ -529,6 +572,11 @@ hdc shell hilog -x -T ThreadPanel -v time
 - 快速连续跳页时旧响应不会提交。
 - 空页、全重复页和不足一整页的末页不会导致无限请求。
 - `ThreadNavMode.PAGE` 不触发连续滚动预取和边缘加载。
+- 运行中在设置页切换「无缝加载 / 传统翻页 / 左右滑动翻页」后返回帖子：停在当前页（或钳制后的有效页），滑页可正常准备相邻页，无缝模式无邻页 pane 重叠；被活动栈保留的隐藏帖子页同样生效。
+- 滑页回退到已访问页后，在锚点恢复 20ms 窗口内离页：不写入错误页码的阅读进度，返回后无旧定时器导致的页码/滚动跳变；锚点楼层被删除时停在目标页页首并正常记录进度。
+- 快速连续切帖：旧帖投票记录返回后不覆盖新帖点赞状态（VoteSync 增量正确）。
+- 引用弹窗打开时切后台/锁屏再回来：弹窗仍保留；从 AI 任务入口 / 资料卡外链 / 活动栈跳转离开时引用弹窗被关闭且 `quoteDialogDepth` 正确；退出登录 / 清空浮层后注册表与深度均为 0。
+- 列表顶部斜向（横移/纵移比 1.0–1.4）起手纵向拖动：方向锁归纵向时 pull 不再恒为 0，下拉刷新进度正常。
 
 编译成功不能证明挂载时序、滚动坐标或设备材质效果正确；涉及这些内容的修改必须执行运行时验证。
 

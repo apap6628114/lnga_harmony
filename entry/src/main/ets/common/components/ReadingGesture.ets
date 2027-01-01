@@ -83,8 +83,11 @@ export class ReadingGesture {
         hide(this.travel < 0)
         this.travel = 0
       }
-      this.pull = Math.abs(dy) > Math.abs(dx) * 1.3
-        ? (this.top ? Math.max(0, dy) : this.bottom ? Math.min(0, dy) : 0) / PULL_LIMIT : 0
+      /*
+       * 方向锁（isHorizontalSwipeDrag）已保证 vertical 分支只会出现在纵向拖动：这里不再叠加
+       * 1.3 倍轴向阈值，否则斜向 1.0–1.4 区间会锁纵向但 pull 恒为 0（方向锁与下拉进度不一致）。
+       */
+      this.pull = (this.top ? Math.max(0, dy) : this.bottom ? Math.min(0, dy) : 0) / PULL_LIMIT
     }
     if (event.type !== TouchType.Up) return 0
     this.active = false

@@ -28,6 +28,21 @@ export class FloatingLayerStoreClass {
    */
   quoteDialogDepth: number = 0
 
+  /** 引用弹窗活动层清理回调（由 `QuotedFloorDialog` 模块注册，避免 store 反向依赖 UI/注册表）。 */
+  private _quoteDialogCleanup: (() => void) | null = null
+
+  /**
+   * 注册引用弹窗清理入口（`QuotedFloorDialog` 模块加载时注册一次）。
+   *
+   * `clear()` 会先经该回调关闭全部活动引用弹窗并重算 `quoteDialogDepth`，再清空浮层栈，
+   * 保证退出登录 / 清空浮层后注册表与深度镜像一致。
+   *
+   * @param cleanup - 清理回调；null 表示解除注册
+   */
+  setQuoteDialogCleanup(cleanup: (() => void) | null): void {
+    this._quoteDialogCleanup = cleanup
+  }
+
   imageViewerUrls: string[] = []
   imageViewerIndex: number = 0
 
@@ -111,10 +126,17 @@ export class FloatingLayerStoreClass {
   }
 
   clear(): void {
+    /*
+     * 引用弹窗活动层注册表是活动层与 `quoteDialogDepth` 的唯一真源：先经注册的清理回调
+     * 调用 `closeAll()`（整表清空并重算深度），再清空浮层栈；只有未注册回调（弹窗模块尚未
+     * 加载）时才兜底把深度归零，避免残留 nestedScrim。
+     */
+    if (this._quoteDialogCleanup !== null) {
+      this._quoteDialogCleanup()
+    } else {
+      this.quoteDialogDepth = 0
+    }
     this.stack = []
-    // 引用弹窗活动层随全局浮层一起清空时，遮罩让位深度必须同步归零，
-    // 否则后续页面级浮层会错误沿用 nestedScrim（活动层注册表会在关闭时重算本镜像）。
-    this.quoteDialogDepth = 0
   }
 
   // Reply close handler (for system back interception)

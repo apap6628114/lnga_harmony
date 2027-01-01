@@ -412,6 +412,8 @@ export struct ThreadTreePanel {
   private highlightPid: number = 0
   /** 抓取代际：刷新/销毁时递增，使旧结果失效。 */
   private fetchGeneration: number = 0
+  /** 投票记录加载代际：切帖 / 离页递增，旧帖异步结果不得覆盖新帖已投集合。 */
+  private voteLoadToken: number = 0
   /**
    * 本页面实例标识（抓取服务的 owner）。
    *
@@ -551,6 +553,8 @@ export struct ThreadTreePanel {
   }
 
   aboutToDisappear(): void {
+    /* 投票记录异步加载作废：离页后旧结果不得再写 votedUpPids/votedDownPids。 */
+    this.voteLoadToken++
     /* 离页时先收掉所有正文选区（文本选区可能属于任意楼层，且 API 26 默认不随外部触摸清除）；
        此时子组件仍在树上，控制器可安全清选区。 */
     dismissContentSelections()
@@ -593,6 +597,7 @@ export struct ThreadTreePanel {
     /* 同一页面实例切到另一帖子前，收掉旧帖的文本选区与识图选区。 */
     dismissContentSelections()
     this.quoteDialogStack.closeAll()
+    this.voteLoadToken++
     // 切换前补记旧帖的最终阅读位置（此时 treeModel/allPosts 仍是旧帖数据）
     this.recordTreeProgress()
     clearTimeout(this.progressRecordTimer)
@@ -2807,11 +2812,22 @@ export struct ThreadTreePanel {
    * 读取本账号在当前帖子的历史投票记录。
    */
   private async loadPersistedVotes(): Promise<void> {
+    const token: number = ++this.voteLoadToken
+    const tid: string = this.threadTid
+    const uid: string = appStore.auth.uid
     clearAllVoteSnapshots()
     if (!appStore.auth.isAuthenticated) {
       return
     }
-    const result = await appStore.loadVoteRecord(appStore.auth.uid, this.threadTid)
+    const result = await appStore.loadVoteRecord(uid, tid)
+    /*
+     * 快速切帖 / 离页 / 换号后旧结果必须丢弃：否则旧帖的已投集合会覆盖新帖，
+     * 之后点赞时按错误的 `wasUp/wasDown` 计算 VoteSync 的 score delta。
+     */
+    if (token !== this.voteLoadToken || tid !== this.threadTid || uid !== appStore.auth.uid ||
+      !appStore.auth.isAuthenticated) {
+      return
+    }
     this.votedUpPids = result[0]
     this.votedDownPids = result[1]
   }

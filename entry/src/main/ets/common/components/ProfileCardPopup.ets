@@ -112,7 +112,7 @@ export struct ProfileCardPopup {
    */
   private launchAiTask(preset: AiAgentPreset | null, title: string): void {
     const userName: string = this.profile !== null ? this.profile.userName : ''
-    // AI 对话是独立页面：真正离开当前帖前先关闭引用弹窗栈（同时由 MainPage.onPageHide 兜底）。
+    // AI 对话是独立页面：本入口在 pushUrl 前主动关闭引用弹窗栈（MainPage.onPageHide 含切后台语义，不能兜底关闭）。
     closeAllActiveQuoteDialogs()
     /*
      * 首条消息只负责「定位数据 + 交给任务」，输出结构完全由任务的系统提示词决定。

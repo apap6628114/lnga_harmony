@@ -5,6 +5,7 @@ import { common, Context } from '@kit.AbilityKit'
 import { taskpool } from '@kit.ArkTS'
 
 import { appStore } from '../store/AppStore'
+import { clampThreadPagingPage, hasThreadPagingModeChanged } from '../store/settings/domain/ReadingSettings'
 import { QuoteDialogStack, QuotedFloorDialog, QuoteDialogPostSync, readQuotedFloor,
   isInPageProfileLink } from '../common/dialogs/QuotedFloorDialog'
 import {
@@ -221,6 +222,18 @@ export struct ThreadPanel {
   @State private busyEdge: number = 0
   /** 刷新请求代际：REPLACE / 切帖 / 离页递增，旧刷新在 finally 中据此放弃清理。 */
   private refreshToken: number = 0
+  /** 滑页锚点恢复代际：REPLACE / 切帖 / 离页 / 清 pane 递增，旧恢复定时器不得再改页面状态。 */
+  private paneRestoreToken: number = 0
+  /** 投票记录加载代际：切帖 / 离页递增，旧帖异步结果不得覆盖新帖已投集合。 */
+  private voteLoadToken: number = 0
+  /** 最近一次生效的楼层导航模式（设置版本回调只在真正变化时归一化窗口）。 */
+  private appliedThreadNavMode: string = ''
+  /** 最近一次生效的滑页翻页状态（`canSwipePage()` 的生效值，非原始开关）。 */
+  private appliedSwipePaging: boolean = false
+  /** 是否已记录首次生效的翻页模式：避免初始挂载/同步阶段误触发归一化。 */
+  private pagingModeReady: boolean = false
+  /** 页面是否已销毁：销毁后迟到的设置回调不得再触发加载或改写状态。 */
+  private pagingDisposed: boolean = false
 
   private handleListTouch(event: TouchEvent): void {
     const down = event.type === TouchType.Down
@@ -513,6 +526,8 @@ export struct ThreadPanel {
   @State favoriteState: FavoriteMembershipState = FavoriteMembershipState.UNKNOWN
   /** 主题收藏关系变更版本号。 */
   @StorageProp('favoriteTopicVersion') @Watch('onFavoriteTopicVersionChange') favoriteTopicVersion: number = 0
+  /** 帖子翻页模式/滑页开关版本号（设置生效值变化或设置重置时递增）。 */
+  @StorageProp('threadPagingVersion') @Watch('onThreadPagingVersionChange') threadPagingVersion: number = 0
   @State threadSubject: string = '帖子'
   @State threadFid: number = 0
   @State threadAuthorId: string = ''
@@ -763,6 +778,11 @@ export struct ThreadPanel {
   private hasInitiallyLoaded: boolean = false
 
   aboutToAppear(): void {
+    this.pagingDisposed = false
+    this.pagingModeReady = false
+    this.appliedThreadNavMode = appStore.settings.threadNavMode
+    this.appliedSwipePaging = this.canSwipePage()
+    this.pagingModeReady = true
     this.hasInitiallyLoaded = true
     const initialPage: number = Math.max(this.threadPage, 1)
     this.pendingTargetPid = this.threadPid
@@ -791,14 +811,21 @@ export struct ThreadPanel {
   }
 
   aboutToDisappear(): void {
+    this.pagingDisposed = true
     /* 先作废在途刷新：销毁后旧刷新 finally 不得再清状态或调度预热 */
     this.invalidateRefresh()
+    /* 投票记录异步加载作废：离页后旧结果不得再写 votedUpPids/votedDownPids。 */
+    this.voteLoadToken++
     /* 离页时先收掉所有正文选区（文本选区可能属于任意楼层，且 API 26 默认不随外部触摸清除）；
        此时子组件仍在树上，控制器可安全清选区。 */
     dismissContentSelections()
-    this.clearSwipePages()
-    // 先补记最终阅读位置（此时列表与滚动状态仍有效），再清理资源
+    /*
+     * 先补记最终阅读位置：此时活动 pane 的 `pendingRestore` 仍有效（恢复 20ms 窗口内离页
+     * 不会误记旧/默认索引，`recordReadingProgress` 会因 `isActivePaneRestoring()` 跳过）；
+     * 再清 pane（同时递增 `paneRestoreToken`）并清理其余资源。顺序不能颠倒。
+     */
     this.recordReadingProgress()
+    this.clearSwipePages()
     clearTimeout(this.progressRecordTimer)
     this.progressRecordTimer = -1
     // 使在途的进度恢复读取失效：页面销毁后不得继续在已销毁组件上执行恢复定位
@@ -832,11 +859,17 @@ export struct ThreadPanel {
       return
     }
     this.invalidateRefresh()
+    this.voteLoadToken++
     /* 同一页面实例切到另一帖子前，收掉旧帖的文本选区与识图选区。 */
     dismissContentSelections()
     this.quoteDialogStack.closeAll()
-    // 切换帖子前补记旧帖的最终阅读位置（此时 mgr.posts 仍是旧帖数据）
+    /* 切换帖子前补记旧帖的最终阅读位置（此时 mgr.posts 仍是旧帖数据、活动 pane 的恢复事务仍有效） */
     this.recordReadingProgress()
+    /*
+     * 立即清 pane 并递增恢复代际：openThread 可能先 await 进度读取，期间旧 pane 的恢复
+     * 定时器不得再改写 lastScroll*、displayPage 或进度。
+     */
+    this.clearSwipePages()
     clearTimeout(this.progressRecordTimer)
     this.progressRecordTimer = -1
     clearTimeout(this.titleEffectSyncTimer)
@@ -1023,9 +1056,18 @@ export struct ThreadPanel {
   }
 
   private async loadPersistedVotes(): Promise<void> {
+    const token: number = ++this.voteLoadToken
+    const tid: string = this.threadTid
+    const uid: string = appStore.auth.uid
     clearAllVoteSnapshots()
     if (!appStore.auth.isAuthenticated) return
-    const result = await appStore.loadVoteRecord(appStore.auth.uid, this.threadTid)
+    const result = await appStore.loadVoteRecord(uid, tid)
+    /*
+     * 快速切帖 / 离页 / 换号后旧结果必须丢弃：否则旧帖的已投集合会覆盖新帖，
+     * 之后点赞时按错误的 `wasUp/wasDown` 计算 VoteSync 的 score delta。
+     */
+    if (token !== this.voteLoadToken || tid !== this.threadTid || uid !== appStore.auth.uid ||
+      !appStore.auth.isAuthenticated) return
     this.votedUpPids = result[0]
     this.votedDownPids = result[1]
   }
@@ -1514,7 +1556,14 @@ export struct ThreadPanel {
   }
 
   private clearSwipePages(): void {
+    /*
+     * 递增恢复代际并作废滚动回顶定位：旧 pane 已排队的 0/20ms 恢复定时器即使触发，
+     * 也不得再改写 lastScroll*、displayPage 或进度（不能只依赖 pane.mounted）。
+     */
+    this.paneRestoreToken++
+    this.resumeTicket++
     this.panes = []
+    this.activeId = 0
     this.pageRequests.clear()
     this.pagePositions.clear()
   }
@@ -1525,6 +1574,63 @@ export struct ThreadPanel {
 
   private canSwipePage(): boolean {
     return appStore.settings.swipePageEnabled && appStore.settings.threadNavMode === ThreadNavMode.PAGE
+  }
+
+  /**
+   * 响应翻页模式 / 滑页开关变化（含隐藏页面：ActivityRouter 用 Stack 保留页面时不触发
+   * aboutToDisappear，@StorageProp @Watch 仍会派发）。
+   *
+   * 只有生效值（navMode / canSwipe）真正改变才归一化：忽略设置重复写入、初始同步阶段与
+   * SEAMLESS 下无效的 swipePageEnabled 变化。
+   */
+  private onThreadPagingVersionChange(): void {
+    const navMode: string = appStore.settings.threadNavMode
+    const canSwipe: boolean = this.canSwipePage()
+    if (!hasThreadPagingModeChanged(this.appliedThreadNavMode, this.appliedSwipePaging, navMode, canSwipe)) {
+      return
+    }
+    this.appliedThreadNavMode = navMode
+    this.appliedSwipePaging = canSwipe
+    if (!this.pagingModeReady || this.pagingDisposed || this.threadTid.length === 0) {
+      return
+    }
+    this.normalizePagingModeForSettings(navMode, canSwipe)
+  }
+
+  /**
+   * 把当前分页窗口收敛为新模式下的单页结构（运行中热切换）。
+   *
+   * 两种旧状态都必须重建：无缝模式的管理器窗口可能跨多页（SEAMLESS→PAGE+swipe 后
+   * `preparePane` 会因 `mgr.isPageLoaded` 拒绝新建相邻 pane）；滑页模式可能残留邻页 pane
+   * （PAGE→SEAMLESS 后邻页 pane 会与连续窗口重叠）。统一作废刷新、清理 pane/锚点/请求，
+   * 再按当前 `displayPage`（钳制到有效页）以 REPLACE 重建单页窗口。
+   *
+   * @param navMode - 新的楼层导航模式
+   * @param canSwipe - 新的是否滑页翻页（生效值）
+   */
+  private normalizePagingModeForSettings(navMode: string, canSwipe: boolean): void {
+    this.invalidateRefresh()
+    clearTimeout(this.progressRecordTimer)
+    this.progressRecordTimer = -1
+    if (this.isLoading || this.mgr.totalPages <= 0) {
+      /*
+       * 挂起的 REPLACE 本身就会构建单页窗口（错误态则由用户重试时按新模式加载），
+       * 这里只记录已生效模式，不重复发请求覆盖在途加载。
+       */
+      logger.info(
+        'paging-mode defer tid=%{public}s navMode=%{public}s swipe=%{public}s loading=%{public}s total=%{public}d',
+        this.threadTid, navMode, String(canSwipe), String(this.isLoading), this.mgr.totalPages
+      )
+      return
+    }
+    const targetPage: number = clampThreadPagingPage(this.displayPage, this.mgr.totalPages)
+    logger.info(
+      'paging-mode normalize tid=%{public}s navMode=%{public}s swipe=%{public}s display=%{public}d ' +
+        'target=%{public}d total=%{public}d gen=%{public}d',
+      this.threadTid, navMode, String(canSwipe), this.displayPage, targetPage,
+      this.mgr.totalPages, this.mgr.getGeneration()
+    )
+    this.loadPosts(targetPage, ThreadLoadMode.REPLACE)
   }
 
   /** 预加载和手势共用在途请求。换帖、筛选或刷新后不再接收旧响应。 */
@@ -1601,18 +1707,34 @@ export struct ThreadPanel {
       pane.restoreScrollIssued = false
       pane.restoreScrollObserved = false
       pane.space = 0
-      if (pane.id === this.activeId && this.resumeSpace !== 0) this.resumeSpace = 0
+      pane.start = 0
+      pane.center = 0
+      pane.end = 0
+      if (pane.id === this.activeId) {
+        /*
+         * 锚点楼层已不在新 pane（被删除 / 被过滤 / 服务端改版）：不能沿用旧页的可见索引
+         * 与短尾补白，按新页页首重置当前页状态，再恢复边缘协调与进度记录。
+         */
+        this.lastScrollStart = 0
+        this.lastScrollCenter = 0
+        this.lastScrollEnd = 0
+        this.displayPage = pane.page
+        if (this.resumeSpace !== 0) this.resumeSpace = 0
+        this.scheduleProgressRecord()
+        this.scheduleReconcile(this.mgr.getGeneration())
+      }
       return
     }
+    const restoreToken: number = this.paneRestoreToken
     pane.restoreScheduled = true
     setTimeout((): void => {
       pane.restoreScheduled = false
-      if (!pane.mounted || !pane.pendingRestore) return
+      if (!this.isPaneRestoreAlive(pane, restoreToken)) return
       const offset = new LengthMetrics(NAV_BAR_H + this.statusBarHeight - anchor.offset)
       pane.restoreScrollIssued = true
       pane.scroller.scrollToIndex(index, false, ScrollAlign.START, { extraOffset: offset })
       setTimeout((): void => {
-        if (!pane.mounted || !pane.pendingRestore) return
+        if (!this.isPaneRestoreAlive(pane, restoreToken)) return
         pane.pendingRestore = false
         pane.restoreScrollIssued = false
         if (pane.restoreScrollObserved) {
@@ -1643,6 +1765,17 @@ export struct ThreadPanel {
           this.threadTid, pane.page, anchor.pid, index, anchor.space)
       }, 20)
     }, 0)
+  }
+
+  /**
+   * 锚点恢复定时器是否仍属于当前页面会话。
+   *
+   * @param pane - 正在恢复的 pane
+   * @param token - 排程时捕获的 `paneRestoreToken`
+   * @returns 代际一致且 pane 仍挂载、仍有待恢复事务时为 true
+   */
+  private isPaneRestoreAlive(pane: ThreadPane, token: number): boolean {
+    return token === this.paneRestoreToken && pane.mounted && pane.pendingRestore
   }
 
   private async swipePage(direction: number, generation: number): Promise<void> {

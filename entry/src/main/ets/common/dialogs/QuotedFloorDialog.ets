@@ -138,7 +138,16 @@ class QuoteDialogRegistry {
 
 const activeQuoteDialogs: QuoteDialogRegistry = new QuoteDialogRegistry()
 
-/** 关闭所有页面上仍打开的引用弹窗；路由切页/页面隐藏/外部导航前调用。 */
+/*
+ * 退出登录 / 清空浮层（`FloatingLayerStore.clear`）时先关闭全部活动引用弹窗：注册表是
+ * 活动层与 `quoteDialogDepth` 的唯一真源；由本模块向 store 注册清理回调，避免 store
+ * 反向 import 弹窗注册表形成循环依赖。
+ */
+floatingLayerStore.setQuoteDialogCleanup((): void => {
+  activeQuoteDialogs.closeAll()
+})
+
+/** 关闭所有页面上仍打开的引用弹窗；活动栈变化、切帖、页面离页/销毁、AI 跳转与资料卡外部导航前调用。 */
 export function closeAllActiveQuoteDialogs(): void {
   activeQuoteDialogs.closeAll()
 }
@@ -154,8 +163,8 @@ export function removeActiveQuoteDialogLayer(id: number): void {
  * 引用弹窗层级管理（页面持有的门面）。
  *
  * 首层使用页面级 `scrim`；后续嵌套层让位为 `nestedScrim`，保证画面上任意时刻
- * 只有一层遮罩。所有实例共享全局活动层注册表：离页、切帖、切活动栈或页面隐藏时
- * 统一关闭，不依赖某个页面实例自己的栈。
+ * 只有一层遮罩。所有实例共享全局活动层注册表：离页、切帖、切活动栈或页面销毁时
+ * 统一关闭，不依赖某个页面实例自己的栈（`MainPage.onPageHide` 含切后台/锁屏语义，不在此关闭）。
  */
 export class QuoteDialogStack {
   /** 新层应使用的遮罩。须在 register 之前读取当前活动层数。 */

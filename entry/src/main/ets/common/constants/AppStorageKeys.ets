@@ -161,3 +161,12 @@ export const KEY_MIGRATION_STATUS: string = 'migrationStatus'
  * 数据管理页与设置页入口徽标用它驱动刷新，避免各页面直接轮询存储层。
  */
 export const KEY_DATA_MANAGEMENT_VERSION: string = 'dataManagementVersion'
+
+/**
+ * 帖子翻页模式版本号（运行中切换 `threadNavMode` / `swipePageEnabled` 或设置加载/重置时 +1）。
+ *
+ * 已挂载或随后台活动栈保留的 `ThreadPanel` 以 `@StorageProp('threadPagingVersion') @Watch`
+ * 监听：把当前分页窗口收敛为新模式下的当前页单页结构，避免无缝多页窗口与滑页一页一 List
+ * 不变量冲突（装饰器字面量与本常量手工对齐）。
+ */
+export const KEY_THREAD_PAGING_VERSION: string = 'threadPagingVersion'
