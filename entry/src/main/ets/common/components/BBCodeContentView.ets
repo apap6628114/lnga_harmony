@@ -76,6 +76,41 @@ import { decodeAnonymousName } from '../../parser/AnonymousParser'
 const MAX_INLINE_RUN_CACHE_SIZE: number = 4096
 
 /**
+ * 超长楼层关闭跨节点选区容器的阈值。
+ *
+ * `SelectionContainer` 在列表回收/预构建时注销每个 Text 都会刷新并排序整棵子节点树；
+ * 超长楼层可能包含数百个 Text，逐个注销会退化为主线程上的多秒阻塞（THREAD_BLOCK_6S）。
+ * 超过阈值后退回普通 Text 复制，单块内仍可选中复制，但不再提供跨块选区。
+ */
+const MAX_CROSS_SELECTION_NODE_COUNT: number = 300
+const MAX_CROSS_SELECTION_TEXT_LENGTH: number = 20000
+
+/** 判断 BBCode 节点树是否超过跨节点选区的安全复杂度。 */
+function isCrossNodeSelectionTooLarge(nodes: BBNode[]): boolean {
+  let nodeCount: number = 0
+  let textLength: number = 0
+  const stack: BBNode[] = []
+  for (let i: number = 0; i < nodes.length; i++) {
+    stack.push(nodes[i])
+  }
+  while (stack.length > 0) {
+    const node: BBNode | undefined = stack.pop()
+    if (node === undefined) {
+      continue
+    }
+    nodeCount++
+    textLength += node.text.length
+    if (nodeCount >= MAX_CROSS_SELECTION_NODE_COUNT || textLength >= MAX_CROSS_SELECTION_TEXT_LENGTH) {
+      return true
+    }
+    for (let i: number = 0; i < node.children.length; i++) {
+      stack.push(node.children[i])
+    }
+  }
+  return false
+}
+
+/**
  * 正文图长按判定阈值（ms）：识图会话的主要入口。
  *
  * 取 400ms 是对 **ArkUI 长按手势默认阈值 500ms**（`LongPressGesture.md`：「默认最短长按时间为
@@ -225,6 +260,8 @@ export struct BBCodeContentView {
    * 点击别处或滚动自动收起选区；本组件的 `clearTextSelection` 通过它统一收口。
    */
   private selectionController: SelectionContainerController = new SelectionContainerController()
+  /** 是否启用跨节点选区容器（超长楼层关闭，避免系统注销大量 Text 时阻塞主线程）。 */
+  private crossNodeSelectionEnabled: boolean = true
   /** 当前文本选区会话句柄（0 表示本组件当前没有选区）。 */
   private selectionSessionToken: number = 0
   /** 本次触摸按下前是否已有文本选区（含其它正文组件的选区）。 */
@@ -251,6 +288,7 @@ export struct BBCodeContentView {
    * 翻倍、易触发服务端节流，尺寸段已能覆盖绝大多数 NGA 附件。
    */
   aboutToAppear(): void {
+    this.crossNodeSelectionEnabled = !isCrossNodeSelectionTooLarge(this.nodes)
     this.inlineRunCache.clear()
     this.cachedGroups = this.splitIntoGroups(this.nodes)
     this.groupsReady = true
@@ -511,7 +549,9 @@ export struct BBCodeContentView {
    */
   private clearTextSelection(): void {
     this.endTextSelectionSession()
-    this.selectionController.clearTextSelection()
+    if (this.crossNodeSelectionEnabled) {
+      this.selectionController.clearTextSelection()
+    }
   }
 
   /**
@@ -853,40 +893,50 @@ export struct BBCodeContentView {
       isQuoteFromBlacklistedUser(node.children, appStore.settingsStore.getBlacklistIds())
   }
 
-  /** 构建 BBCode 根布局。 */
-  build() {
-    SelectionContainer({ controller: this.selectionController }) {
-      Column() {
-        if (this.nodes.length > 0) {
-          this.RenderChildren(this.nodes, new RenderContext())
-        }
+  /** 正文内容本体（有/无跨节点选区容器共用）。 */
+  @Builder
+  contentBody() {
+    Column() {
+      if (this.nodes.length > 0) {
+        this.RenderChildren(this.nodes, new RenderContext())
       }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      /* 触摸事件沿响应链自叶向根冒泡，根容器一处即可覆盖正文内全部可点元素（见 `onContentTouch`）。 */
-      .onTouch((event: TouchEvent): void => {
-        this.onContentTouch(event)
-      })
     }
     .width('100%')
-    /*
-     * 跨节点长按选字（API 26 `SelectionContainer`）：
-     *  - 容器默认布局为 Stack，内层必须保留 Column；正文块级容器 / Text 结构完全不变。
-     *  - 白名单逐 Text 显式声明：正文类 Text 设 `LocalDevice`，UI 文案（折叠箭头 / "点击展开"、
-     *    列表项目符号、图片占位提示、黑名单提示、Flash/骰子、媒体组件文案等）显式 `None`；
-     *    容器 `copyOption` 设 `LocalDevice` 保证跨节点复制开启，子 Text 显式配置优先于容器。
-     *    后续新增正文内 Text 时必须显式声明 copyOption，不要依赖容器继承。
-     *  - 选区文本按 Text 视觉顺序拼接，跨 Text 默认插换行（`NEWLINE`）。
-     *  - 高亮 / 手柄用主题色；项目未申请 VIBRATE 权限，触控反馈显式关闭，避免无权限静默失败。
-     */
-    .copyOption(CopyOptions.LocalDevice)
-    .textJoinStyle(SelectionContainerTextJoinStyle.NEWLINE)
-    .caretColor(AppColors.primary)
-    .selectedBackgroundColor(AppColors.primary)
-    .enableHapticFeedback(false)
-    .onTextSelectionChange((parts: Array<string>): void => {
-      this.handleTextSelectionChange(parts)
+    .alignItems(HorizontalAlign.Start)
+    /* 触摸事件沿响应链自叶向根冒泡，根容器一处即可覆盖正文内全部可点元素（见 `onContentTouch`）。 */
+    .onTouch((event: TouchEvent): void => {
+      this.onContentTouch(event)
     })
+  }
+
+  /** 构建 BBCode 根布局。 */
+  build() {
+    if (this.crossNodeSelectionEnabled) {
+      SelectionContainer({ controller: this.selectionController }) {
+        this.contentBody()
+      }
+      .width('100%')
+      /*
+       * 跨节点长按选字（API 26 `SelectionContainer`）：
+       *  - 容器默认布局为 Stack，内层必须保留 Column；正文块级容器 / Text 结构完全不变。
+       *  - 白名单逐 Text 显式声明：正文类 Text 设 `LocalDevice`，UI 文案（折叠箭头 / "点击展开"、
+       *    列表项目符号、图片占位提示、黑名单提示、Flash/骰子、媒体组件文案等）显式 `None`；
+       *    容器 `copyOption` 设 `LocalDevice` 保证跨节点复制开启，子 Text 显式配置优先于容器。
+       *    后续新增正文内 Text 时必须显式声明 copyOption，不要依赖容器继承。
+       *  - 选区文本按 Text 视觉顺序拼接，跨 Text 默认插换行（`NEWLINE`）。
+       *  - 高亮 / 手柄用主题色；项目未申请 VIBRATE 权限，触控反馈显式关闭，避免无权限静默失败。
+       */
+      .copyOption(CopyOptions.LocalDevice)
+      .textJoinStyle(SelectionContainerTextJoinStyle.NEWLINE)
+      .caretColor(AppColors.primary)
+      .selectedBackgroundColor(AppColors.primary)
+      .enableHapticFeedback(false)
+      .onTextSelectionChange((parts: Array<string>): void => {
+        this.handleTextSelectionChange(parts)
+      })
+    } else {
+      this.contentBody()
+    }
   }
 
   /**

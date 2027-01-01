@@ -269,6 +269,8 @@ export struct ThreadPanel {
   @StorageProp('navBarHeight') navBarHeight: number = 0
   /** 标题栏渐变模糊与偏色的滚动联动进度。 */
   @State titleScrollEffectProgress: number = 0
+  /** 标题栏滚动效果状态的延迟同步任务（避免在布局/渲染回调中直接修改 @State）。 */
+  private titleEffectSyncTimer: number = -1
   /** 黑名单变更版本号。 */
   @StorageProp('blacklistVersion') @Watch('onBlacklistVersionChange') blacklistVersion: number = 0
   /**
@@ -331,6 +333,25 @@ export struct ThreadPanel {
     if (TitleScrollEffect.shouldUpdateProgress(this.titleScrollEffectProgress, progress)) {
       this.titleScrollEffectProgress = progress
     }
+  }
+
+  /**
+   * 把标题栏状态更新延后到下一轮任务。
+   *
+   * `onDidScroll` / 新窗格 `onAppear` 可能在布局或渲染过程中同步触发；此处直接写
+   * `titleScrollEffectProgress` 会被 ArkUI 判为 “state changed during render”。
+   */
+  private scheduleTitleScrollEffectSync(): void {
+    if (this.titleEffectSyncTimer >= 0) {
+      return
+    }
+    this.titleEffectSyncTimer = setTimeout((): void => {
+      this.titleEffectSyncTimer = -1
+      if (!this.listMounted) {
+        return
+      }
+      this.syncTitleScrollEffect()
+    }, 0)
   }
 
   /**
@@ -507,6 +528,8 @@ export struct ThreadPanel {
     this.stopHoldingHandMonitoring()
     clearTimeout(this.loadingDelayTimer)
     this.loadingDelayTimer = -1
+    clearTimeout(this.titleEffectSyncTimer)
+    this.titleEffectSyncTimer = -1
     this.prefetchGenerationByPage.clear()
     this.listNavigationPending = false
     this.listNavigationScheduled = false
@@ -535,6 +558,8 @@ export struct ThreadPanel {
     this.recordReadingProgress()
     clearTimeout(this.progressRecordTimer)
     this.progressRecordTimer = -1
+    clearTimeout(this.titleEffectSyncTimer)
+    this.titleEffectSyncTimer = -1
     this.opening++
     const initialPage: number = Math.max(this.threadPage, 1)
     this.pendingTargetPid = this.threadPid
@@ -2813,7 +2838,7 @@ export struct ThreadPanel {
         pane.blur = TitleScrollEffect.getProgress(pane.scroller.currentOffset().yOffset, this.statusBarHeight)
         return
       }
-      this.syncTitleScrollEffect()
+      this.scheduleTitleScrollEffectSync()
       /* 正文图片识图选取态不允许跨滚动存活：系统在滚动过程中只是把文本菜单临时收起、
          松手又放出来，只有主动拆掉分析器才收得干净。选取态可能属于**任意楼层**（滚动
          起点甚至不在那一层），所以走全局登记表而不是组件内自查；无会话时本调用只是
@@ -2828,7 +2853,7 @@ export struct ThreadPanel {
         return
       }
       this.listMounted = true
-      this.syncTitleScrollEffect()
+      this.scheduleTitleScrollEffectSync()
       logger.info(
         'list lifecycle appear tid=%{public}s gen=%{public}d window=%{public}d-%{public}d posts=%{public}d ' +
           'navPending=%{public}s anchorPending=%{public}s',
