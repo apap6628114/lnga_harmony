@@ -7,8 +7,9 @@
  *
  * 合并语义（与列表页 `ThreadPaginationManager.mergePage` 同源，但更严格）：
  * 1. 同 pid：以服务端对象替换，并**递增楼层内容版本 `uiRev`**（克隆后写，不改入参）；
- *    `guard` 命中且内容不一致时保留本地正文
- *    （read.php/CDN 缓存未失效时服务端仍返回编辑前的旧正文，列表页同一套保护）；
+ *    编辑保护同时识别编辑前旧正文与提交的新正文（与列表页 `mergePage` 同源三态）：
+ *    服务端返回旧正文（read.php/CDN 缓存未失效）时保留本地乐观正文；返回新正文时
+ *    确认；返回既非旧也非新的正文（服务端归一化）时接受服务端内容；
  * 2. 新 pid：追加到末尾（树的父子关系由 `buildThreadTree` 按引用重建，
  *    追加顺序不影响正确性）；
  * 3. **不删除、不移动、不改顺序**——树页的行 diff 只支持「新序列是旧序列的超序列」，
@@ -16,6 +17,56 @@
  */
 
 import { PostInfo } from '../../model/PostInfo'
+
+/** 编辑正文保护判定状态（与列表页 `EditGuardState` 同源语义）。 */
+export class TreeEditGuardState {
+  /** 服务端仍是编辑前旧正文（缓存未失效）：保留本地乐观正文。 */
+  static readonly STALE: number = 1
+  /** 服务端返回归一化后的新正文（既非旧正文也非提交正文）：接受服务端内容。 */
+  static readonly NORMALIZED: number = 2
+  /** 服务端返回与提交正文一致：正常确认。 */
+  static readonly CONFIRMED: number = 3
+}
+
+/** 一次编辑正文保护的判定结果。 */
+export class TreeEditGuardOutcome {
+  /** 被编辑楼层 pid（主楼在 HTML 通道可能为 0）。 */
+  pid: number = 0
+  /** 判定状态，见 {@link TreeEditGuardState}。 */
+  state: number = TreeEditGuardState.CONFIRMED
+  /** 判定后生效的正文：旧缓存为提交正文，确认/归一化为服务端正文。 */
+  content: string = ''
+}
+
+/** 整帖楼层数组应用编辑保护的结果。 */
+export class TreeEditGuardResult {
+  /** 应用保护后的楼层数组（只替换被编辑楼层，其余沿用原对象）。 */
+  posts: PostInfo[] = []
+  /** 判定结果；被编辑楼层不在楼层数组中时为 null。 */
+  outcome: TreeEditGuardOutcome | null = null
+}
+
+/**
+ * 判定服务端正文属于旧缓存、确认还是服务端归一化。
+ *
+ * @param serverContent - 服务端返回正文
+ * @param guardContent - 提交的新正文
+ * @param guardOldContent - 编辑前旧正文；未提供时保持历史「只要不等于提交正文就按旧缓存保护」语义
+ * @returns 判定状态，见 {@link TreeEditGuardState}
+ */
+function judgeTreeEditContent(serverContent: string, guardContent: string,
+  guardOldContent?: string): number {
+  if (serverContent === guardContent) {
+    return TreeEditGuardState.CONFIRMED
+  }
+  if (guardOldContent === undefined) {
+    return TreeEditGuardState.STALE
+  }
+  if (serverContent === guardOldContent) {
+    return TreeEditGuardState.STALE
+  }
+  return TreeEditGuardState.NORMALIZED
+}
 
 /** 一次单页合并的结果。 */
 export class LocalMergeResult {
@@ -27,6 +78,9 @@ export class LocalMergeResult {
 
   /** 被服务端对象替换的楼层 pid（内容可能变化） */
   replacedPids: number[] = []
+
+  /** 编辑保护楼层的判定结果；未启用保护或页内未命中被编辑楼层时为 null。 */
+  guardOutcome: TreeEditGuardOutcome | null = null
 
   /**
    * 目标楼层是否在本次合并里（新增或替换）。
@@ -56,12 +110,15 @@ export class LocalMergeResult {
  *
  * @param current - 当前全量楼层
  * @param pagePosts - 该页服务端楼层
- * @param guardPid - 需要正文保护的楼层 pid（编辑场景；`0` 表示无）
+ * @param guardPid - 需要正文保护的楼层 pid（编辑场景；主楼在 HTML 通道可能为 `0`）
  * @param guardContent - 刚提交的正文（已按 NGA content 约定把换行归一化为 `<br/>`）
+ * @param guardOldContent - 编辑前旧正文（用于区分旧缓存与服务端归一化）；
+ *   未传时旧语义生效：仅 `guardPid > 0` 可启用保护，且服务端正文只要不等于提交正文
+ *   就按旧缓存保留本地正文。传入字符串（可为空串）即启用三态保护，主楼 pid=0 同样生效
  * @returns 合并结果（新数组，`current` 与 `pagePosts` 均不被修改）
  */
 export function mergeTreePage(current: PostInfo[], pagePosts: PostInfo[],
-  guardPid: number, guardContent: string): LocalMergeResult {
+  guardPid: number, guardContent: string, guardOldContent?: string): LocalMergeResult {
   const result: LocalMergeResult = new LocalMergeResult()
   const merged: PostInfo[] = []
   const indexByPid: Map<number, number> = new Map<number, number>()
@@ -81,14 +138,26 @@ export function mergeTreePage(current: PostInfo[], pagePosts: PostInfo[],
     }
     seen.add(source.pid)
     let fresh: PostInfo = source
-    if (guardPid > 0 && source.pid === guardPid && source.content !== guardContent) {
-      /**
-       * 服务端返回的不是刚提交的正文：保留本地正文，不覆盖
-       * （否则「编辑成功」会被 read.php/CDN 的旧缓存静默回退）。
-       * 克隆后再改，保证调用方传入的服务端对象不被篡改。
-       */
-      fresh = clonePost(source)
-      fresh.content = guardContent
+    const guardActive: boolean = source.pid === guardPid &&
+      (guardPid > 0 || guardOldContent !== undefined)
+    if (guardActive) {
+      const state: number = judgeTreeEditContent(source.content, guardContent, guardOldContent)
+      if (state === TreeEditGuardState.STALE) {
+        /**
+         * 服务端返回的仍是编辑前旧正文：整楼保留本地已有对象（乐观正文与本地
+         * 分数/投票等状态都不被旧缓存覆盖，否则「编辑成功」会被 read.php/CDN
+         * 的旧缓存静默回退）；本地尚无该楼时才回退为克隆服务端对象并写入提交正文。
+         * 一律克隆后再改，保证调用方传入的服务端对象不被篡改。
+         */
+        const localIndex: number | undefined = indexByPid.get(source.pid)
+        fresh = localIndex !== undefined ? clonePost(merged[localIndex]) : clonePost(source)
+        fresh.content = guardContent
+      }
+      const outcome: TreeEditGuardOutcome = new TreeEditGuardOutcome()
+      outcome.pid = guardPid
+      outcome.state = state
+      outcome.content = fresh.content
+      result.guardOutcome = outcome
     }
     const existingIndex: number | undefined = indexByPid.get(fresh.pid)
     if (existingIndex === undefined) {
@@ -109,6 +178,46 @@ export function mergeTreePage(current: PostInfo[], pagePosts: PostInfo[],
     result.replacedPids.push(fresh.pid)
   }
   result.posts = merged
+  return result
+}
+
+/**
+ * 在整帖楼层数组上应用编辑保护（整帖重抓回退路径用）。
+ *
+ * 与 {@link mergeTreePage} 使用同一三态判定：只替换被编辑楼层（旧缓存时克隆并改写为
+ * 提交正文，确认/归一化时沿用服务端对象），其余楼层原样保留、不改顺序。入参数组与
+ * 对象均不被修改。
+ *
+ * @param posts - 整帖楼层（服务端抓取结果）
+ * @param guardPid - 被编辑楼层 pid（主楼可能为 0）
+ * @param guardContent - 提交的新正文
+ * @param guardOldContent - 编辑前旧正文
+ * @returns 应用保护后的楼层数组与判定结果
+ */
+export function applyTreeEditGuard(posts: PostInfo[], guardPid: number, guardContent: string,
+  guardOldContent: string): TreeEditGuardResult {
+  const result: TreeEditGuardResult = new TreeEditGuardResult()
+  const next: PostInfo[] = []
+  for (let i: number = 0; i < posts.length; i++) {
+    const source: PostInfo = posts[i]
+    if (source.pid === guardPid && result.outcome === null) {
+      const state: number = judgeTreeEditContent(source.content, guardContent, guardOldContent)
+      let applied: PostInfo = source
+      if (state === TreeEditGuardState.STALE) {
+        applied = clonePost(source)
+        applied.content = guardContent
+      }
+      const outcome: TreeEditGuardOutcome = new TreeEditGuardOutcome()
+      outcome.pid = guardPid
+      outcome.state = state
+      outcome.content = applied.content
+      result.outcome = outcome
+      next.push(applied)
+    } else {
+      next.push(source)
+    }
+  }
+  result.posts = next
   return result
 }
 

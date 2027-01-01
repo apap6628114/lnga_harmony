@@ -55,11 +55,14 @@ export class TreeSubmitContext {
   /** 服务端返回的新楼层 pid（回复；响应未携带时为 0） */
   newPid: number = 0
 
-  /** 编辑目标楼层 pid（编辑；回复为 0） */
+  /** 编辑目标楼层 pid（编辑；主楼在 HTML 通道可能为 0，无目标为 -1；回复为 0） */
   editPid: number = 0
 
   /** 用户提交的正文（编辑的旧缓存保护用；其余场景空串） */
   text: string = ''
+
+  /** 编辑前旧正文（须在改写 target 之前读取；用于区分旧缓存与服务端归一化正文，其余场景空串） */
+  oldContent: string = ''
 
   /** 成功提示文案 */
   toast: string = ''

@@ -1,4 +1,5 @@
 import { VoteInfo, VoteOption } from '../../model/Vote'
+import { parseVote } from '../../parser/VoteParser'
 
 /**
  * 投票状态跨实例同步的轻量快照层（页面与引用弹窗共用）。
@@ -8,6 +9,11 @@ import { VoteInfo, VoteOption } from '../../model/Vote'
  * 引用弹窗与弹窗自身显示不一致。这里把“最近一次成功的投票结果”按账号 + pid（投票帖
  * 按账号 + tid）保存为内存快照，由调用方递增 AppStorage 版本号触发所有已挂载实例按
  * 快照同步；纯数据结构不依赖 UI / AppStorage，便于单测。
+ *
+ * 主动刷新 / 回复后静默合并会用服务端数据更新页面模型，此时必须同步对账已存在的快照
+ * （见 {@link reconcileVoteSnapshot} / {@link reconcilePollSnapshot}）：否则组件初始化与
+ * 版本更新时仍优先读旧快照，刷新后的服务端分数/票数会被旧乐观值盖住。对账只更新已存在
+ * 的快照，不为未投过票的楼层强行创建快照。
  */
 
 /** 点赞/点踩状态广播使用的 AppStorage 版本键。 */
@@ -88,6 +94,31 @@ export function publishVoteSnapshot(scope: string, pid: number, votedUp: boolean
   snapshot.serial = voteSerial
   voteSnapshots.set(voteKey(scope, pid), snapshot)
   return snapshot
+}
+
+/**
+ * 用服务端最新分数与页面当前已投状态对账已有的点赞/点踩快照。
+ *
+ * 刷新 / 静默合并拿到服务端楼层后调用：快照存在时按服务端 `score/score_2` 与页面
+ * 当前 `votedUpPids/votedDownPids` 重写并推进序号（让所有已挂载 `PostVoteBar` 重新
+ * 应用），从而覆盖刷新前的旧乐观分数；快照不存在时返回 undefined，不强制创建（未投票
+ * 楼层仍由 `PostVoteBar` 直接读楼层模型与服务端字段）。
+ *
+ * @param scope - 账号作用域
+ * @param pid - 楼层 pid
+ * @param score - 服务端最新点赞分数
+ * @param score2 - 服务端最新点踩分数
+ * @param votedUp - 页面当前是否已点赞
+ * @param votedDown - 页面当前是否已点踩
+ * @returns 对账后的新快照；此前无快照时返回 undefined
+ */
+export function reconcileVoteSnapshot(scope: string, pid: number, score: number, score2: number,
+  votedUp: boolean, votedDown: boolean): VoteSnapshot | undefined {
+  const key: string = voteKey(scope, pid)
+  if (!voteSnapshots.has(key)) {
+    return undefined
+  }
+  return publishVoteSnapshot(scope, pid, votedUp, votedDown, score, score2)
 }
 
 /**
@@ -176,4 +207,30 @@ export function clearPollSnapshots(): void {
 export function clearAllVoteSnapshots(): void {
   clearVoteSnapshots()
   clearPollSnapshots()
+}
+
+/**
+ * 用服务端主楼最新 `vote` 字段对账已有的投票帖快照。
+ *
+ * 刷新 / 静默合并拿到主楼新投票数据后调用：快照存在且 `parseVote(rawVote)`
+ * 可解析时，发布更新后的 `VoteInfo` 并保留原 `submitted` 状态（已投状态来自本会话
+ * 提交记录/服务端拒绝重复投票，不能因刷新回退）；快照不存在或解析失败时返回
+ * undefined 且不改动已有快照。
+ *
+ * @param scope - 账号作用域
+ * @param tid - 主题 ID
+ * @param rawVote - 服务端主楼最新 vote 字符串
+ * @returns 更新后的快照；无快照或原始数据不可解析时返回 undefined
+ */
+export function reconcilePollSnapshot(scope: string, tid: number,
+  rawVote: string): PollVoteSnapshot | undefined {
+  const existing: PollVoteSnapshot | undefined = pollSnapshots.get(pollKey(scope, tid))
+  if (existing === undefined) {
+    return undefined
+  }
+  const parsed: VoteInfo | null = parseVote(rawVote)
+  if (parsed === null) {
+    return undefined
+  }
+  return publishPollSnapshot(scope, tid, parsed, existing.submitted)
 }

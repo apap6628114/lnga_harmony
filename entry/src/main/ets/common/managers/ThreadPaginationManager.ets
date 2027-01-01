@@ -1,6 +1,45 @@
 import type { PostInfo } from '../../model/PostInfo'
 import { PaginationManager } from './PaginationManager'
 
+/** 编辑正文保护判定状态。 */
+export class EditGuardState {
+  /** 服务端仍是编辑前旧正文（read.php/CDN 缓存未失效）：保留本地乐观正文，不覆盖。 */
+  static readonly STALE: number = 1
+  /** 服务端返回归一化后的新正文（既非旧正文也非提交正文）：接受服务端内容。 */
+  static readonly NORMALIZED: number = 2
+  /** 服务端返回与提交正文一致：正常确认。 */
+  static readonly CONFIRMED: number = 3
+}
+
+/**
+ * 一次编辑的正文保护：同时记录编辑前旧正文与提交的新正文。
+ *
+ * 仅凭新正文无法区分「旧缓存」与「服务端归一化」——两者都不等于新正文。旧实现把
+ * 所有不等于新正文的返回都视为旧缓存跳过，归一化分支因此恒不成立；同时携带
+ * oldContent 后按三态判定：
+ * - serverContent === oldContent → 旧缓存（STALE），保留乐观正文；
+ * - serverContent === newContent → 确认（CONFIRMED），正常覆盖；
+ * - 其余 → 服务端归一化正文（NORMALIZED），接受服务端内容。
+ */
+export class EditContentGuard {
+  /** 被编辑楼层 pid（主楼在 HTML 通道可能为 0，不能用 > 0 判断是否有效）。 */
+  pid: number = 0
+  /** 编辑前正文（用于识别未失效的旧缓存）。 */
+  oldContent: string = ''
+  /** 编辑后提交的正文（乐观更新写入的内容）。 */
+  newContent: string = ''
+}
+
+/** 一次编辑正文保护的判定结果。 */
+export class EditGuardOutcome {
+  /** 被编辑楼层 pid。 */
+  pid: number = 0
+  /** 判定状态，见 {@link EditGuardState}。 */
+  state: number = EditGuardState.CONFIRMED
+  /** 判定后生效的正文：旧缓存为提交正文，确认/归一化为服务端正文。 */
+  content: string = ''
+}
+
 /**
  * 帖子详情的连续分页窗口管理器。
  *
@@ -285,21 +324,26 @@ export class ThreadPaginationManager extends PaginationManager {
    * - page === E + 1：整页追加（按 pid 去重），窗口推进到 E + 1。
    * - 其他页码：拒绝提交，仅同步 totalPages。
    *
-   * protectedContent 用于编辑场景的旧缓存保护：值为「pid → 用户刚提交的新正文」。
-   * 窗口内页更新时，若服务端返回的内容与该映射不符（read.php/CDN 缓存未失效、
-   * 仍是编辑前旧正文），则跳过该楼层的覆盖，保留本地乐观更新结果，防止 UI 回退。
-   * 传入 undefined 时不启用保护（回复/贴条场景）。
+   * 编辑保护（两个可选参数只针对被编辑楼层，传入 undefined 时不启用保护）：
+   * - `protectedContent`（兼容旧调用/旧测试）：pid → 刚提交的新正文；服务端内容与该
+   *   映射不符时保守按旧缓存跳过。仅用于无法提供旧正文时的降级语义。
+   * - `editGuard`：同时携带编辑前旧正文与提交的新正文的三态保护，见
+   *   {@link EditContentGuard}。服务端返回旧正文（缓存未失效）时跳过覆盖保留乐观
+   *   正文；返回新正文时确认；返回既非旧也非新的正文（服务端归一化）时接受服务端
+   *   内容。判定结果写入 {@link MergePageResult.editOutcome}，供调用方决定是否同步
+   *   引用弹窗与清理编辑快照。
    *
    * totalPages 始终取 max(当前, 服务端, 窗口末页) 的稳定值。
    *
    * @param pagePosts - 服务端返回的一页帖子
    * @param page - 服务端确认的页码
    * @param totalPages - 服务端确认的总页数
-   * @param protectedContent - 编辑场景待保护楼层的新正文映射（可选）
+   * @param protectedContent - 兼容旧调用的「pid → 新正文」映射（可选；无旧正文时不一致即跳过）
+   * @param editGuard - 同时携带旧正文/新正文的编辑保护（可选，优先于 protectedContent）
    * @returns 需数据源原地更新（updateAt）的索引与需追加（appendAll）的帖子
    */
   mergePage(pagePosts: PostInfo[], page: number, totalPages: number,
-    protectedContent?: Map<number, string>): MergePageResult {
+    protectedContent?: Map<number, string>, editGuard?: EditContentGuard): MergePageResult {
     const result: MergePageResult = new MergePageResult()
     if (page < this.loadedPageStart || page > this.loadedPageEnd + 1) {
       this.applyState(this.loadedPageEnd, Math.max(this.totalPages, totalPages, this.loadedPageEnd))
@@ -325,13 +369,11 @@ export class ThreadPaginationManager extends PaginationManager {
         const fresh: PostInfo = pagePosts[i]
         const idx: number = this.findPostIndex(fresh.pid)
         if (idx >= 0) {
-          if (protectedContent !== undefined) {
-            const guard: string | undefined = protectedContent.get(fresh.pid)
-            if (guard !== undefined && fresh.content !== guard) {
-              // 服务端返回的并非刚提交的新正文（read.php 缓存未失效）：
-              // 保留本地乐观更新结果，不覆盖、不记录、不推进版本号
-              continue
-            }
+          const guardState: number = this.judgeEditGuard(fresh, protectedContent, editGuard, result)
+          if (guardState === EditGuardState.STALE) {
+            // 服务端返回编辑前旧正文（read.php 缓存未失效）：保留本地乐观更新结果，
+            // 不覆盖、不记录、不推进版本号；归一化正文则由 judgeEditGuard 判为可接受
+            continue
           }
           const current: PostInfo = this.posts[idx]
           // 内容变化才递增 uiRev 触发 LazyForEach 键值变化重建；内容相同仅替换
@@ -349,6 +391,56 @@ export class ThreadPaginationManager extends PaginationManager {
     }
     this.applyState(this.loadedPageEnd, Math.max(this.totalPages, totalPages, this.loadedPageEnd))
     return result
+  }
+
+  /**
+   * 判定服务端返回的一楼是否受编辑保护及应接受还是跳过。
+   *
+   * 判定结果同时写入 `result.editOutcome`（仅当本楼命中保护时）：
+   * `editGuard` 同时提供旧正文/新正文时按三态判定；仅提供旧 `protectedContent`
+   * 映射时保持「不一致即旧缓存」的保守语义。
+   *
+   * @param fresh - 服务端返回的楼层
+   * @param protectedContent - 旧调用的「pid → 新正文」映射
+   * @param editGuard - 三态编辑保护
+   * @param result - 合并结果（写入 editOutcome）
+   * @returns 判定状态；未命中保护时返回 CONFIRMED（正常接受）
+   */
+  private judgeEditGuard(fresh: PostInfo, protectedContent: Map<number, string> | undefined,
+    editGuard: EditContentGuard | undefined, result: MergePageResult): number {
+    if (editGuard !== undefined && editGuard.pid === fresh.pid) {
+      const outcome: EditGuardOutcome = new EditGuardOutcome()
+      outcome.pid = fresh.pid
+      if (fresh.content === editGuard.newContent) {
+        outcome.state = EditGuardState.CONFIRMED
+        outcome.content = fresh.content
+      } else if (fresh.content === editGuard.oldContent) {
+        outcome.state = EditGuardState.STALE
+        outcome.content = editGuard.newContent
+      } else {
+        outcome.state = EditGuardState.NORMALIZED
+        outcome.content = fresh.content
+      }
+      result.editOutcome = outcome
+      return outcome.state
+    }
+    if (protectedContent !== undefined) {
+      const legacyNew: string | undefined = protectedContent.get(fresh.pid)
+      if (legacyNew !== undefined) {
+        const outcome: EditGuardOutcome = new EditGuardOutcome()
+        outcome.pid = fresh.pid
+        if (fresh.content === legacyNew) {
+          outcome.state = EditGuardState.CONFIRMED
+          outcome.content = fresh.content
+        } else {
+          outcome.state = EditGuardState.STALE
+          outcome.content = legacyNew
+        }
+        result.editOutcome = outcome
+        return outcome.state
+      }
+    }
+    return EditGuardState.CONFIRMED
   }
 
   /**
@@ -393,6 +485,9 @@ export class MergePageResult {
 
   /** 追加到窗口末尾的新帖子（末页新楼层或整页相邻新页）。 */
   appendedPosts: PostInfo[] = []
+
+  /** 编辑保护楼层的判定结果；本页未命中被编辑楼层或未启用保护时为 null。 */
+  editOutcome: EditGuardOutcome | null = null
 }
 
 /** 刷新触发来源。 */

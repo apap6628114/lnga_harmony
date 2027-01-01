@@ -252,10 +252,10 @@ export struct PostPoll {
         this.publishCurrentPollState()
       } else {
         appStore.showToast(result.error || '投票失败')
-        if (result.error === '未登录') {
-          this.submitted = true
-          this.publishCurrentPollState()
-        } else if (this.isAlreadyVotedError(result.error)) {
+        /* 登录失效（未登录）只提示错误：不得标记已投，也不得发布投票快照/广播
+           pollVoteVersion——否则页面与其它弹窗会误以为本账号已投票并隐藏投票入口。
+           成功分支与「已投过」分支仍按原逻辑发布快照。 */
+        if (result.error !== '未登录' && this.isAlreadyVotedError(result.error)) {
           // 服务端拒绝重复投票（换设备/清数据后本地记录丢失）：同样标记已投
           this.submitted = true
           this.selectedIds = []

@@ -1,5 +1,7 @@
 import { describe, it, expect } from '@ohos/hypium'
 import {
+  EditContentGuard,
+  EditGuardState,
   MergePageResult,
   resolveRefreshPlan,
   ThreadPaginationManager,
@@ -315,6 +317,149 @@ export default function threadPaginationUnitTest(): void {
       expect(confirmedResult.updatedIndices.length).assertEqual(1)
       expect(manager.posts[0].content).assertEqual('new text after edit')
       expect(manager.posts[0].uiRev).assertEqual(1)
+    })
+  })
+
+  describe('threadPaginationEditGuard', (): void => {
+    it('protectsOptimisticContentWhenServerReturnsOldCache', 0, (): void => {
+      /** 服务端返回编辑前旧正文（read.php/CDN 缓存未失效）：跳过覆盖，保留乐观正文。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      const initial: PostInfo = createPost(50, 50)
+      initial.content = 'old body'
+      manager.replaceWith([initial], 5, 8)
+      manager.posts[0].content = 'new body'
+      manager.posts[0].uiRev = 1
+
+      const guard: EditContentGuard = new EditContentGuard()
+      guard.pid = 50
+      guard.oldContent = 'old body'
+      guard.newContent = 'new body'
+      const stale: PostInfo = createPost(50, 50)
+      stale.content = 'old body'
+      const result: MergePageResult = manager.mergePage([stale], 5, 8, undefined, guard)
+
+      expect(result.updatedIndices.length).assertEqual(0)
+      expect(result.editOutcome !== null).assertTrue()
+      if (result.editOutcome !== null) {
+        expect(result.editOutcome.pid).assertEqual(50)
+        expect(result.editOutcome.state).assertEqual(EditGuardState.STALE)
+        expect(result.editOutcome.content).assertEqual('new body')
+      }
+      expect(manager.posts[0].content).assertEqual('new body')
+      expect(manager.posts[0].uiRev).assertEqual(1)
+    })
+
+    it('acceptsServerNormalizedContentDistinctFromOldAndNew', 0, (): void => {
+      /** 服务端返回既非旧正文也非提交正文（归一化新正文）：接受服务端内容并递增 uiRev。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      const initial: PostInfo = createPost(50, 50)
+      initial.content = 'old body'
+      manager.replaceWith([initial], 5, 8)
+      manager.posts[0].content = 'new body'
+      manager.posts[0].uiRev = 1
+
+      const guard: EditContentGuard = new EditContentGuard()
+      guard.pid = 50
+      guard.oldContent = 'old body'
+      guard.newContent = 'new body'
+      const normalized: PostInfo = createPost(50, 50)
+      normalized.content = 'server normalized body'
+      const result: MergePageResult = manager.mergePage([normalized], 5, 8, undefined, guard)
+
+      expect(result.updatedIndices.length).assertEqual(1)
+      expect(manager.posts[0].content).assertEqual('server normalized body')
+      expect(manager.posts[0].uiRev).assertEqual(2)
+      expect(result.editOutcome !== null).assertTrue()
+      if (result.editOutcome !== null) {
+        expect(result.editOutcome.state).assertEqual(EditGuardState.NORMALIZED)
+        expect(result.editOutcome.content).assertEqual('server normalized body')
+      }
+    })
+
+    it('confirmsWhenServerReturnsSubmittedContent', 0, (): void => {
+      /** 服务端返回与提交正文一致：正常确认，内容相同保持 uiRev 不抖动。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      const initial: PostInfo = createPost(50, 50)
+      initial.content = 'old body'
+      manager.replaceWith([initial], 5, 8)
+      manager.posts[0].content = 'new body'
+      manager.posts[0].uiRev = 1
+
+      const guard: EditContentGuard = new EditContentGuard()
+      guard.pid = 50
+      guard.oldContent = 'old body'
+      guard.newContent = 'new body'
+      const confirmed: PostInfo = createPost(50, 50)
+      confirmed.content = 'new body'
+      const result: MergePageResult = manager.mergePage([confirmed], 5, 8, undefined, guard)
+
+      expect(result.updatedIndices.length).assertEqual(1)
+      expect(manager.posts[0].content).assertEqual('new body')
+      expect(manager.posts[0].uiRev).assertEqual(1)
+      expect(result.editOutcome !== null).assertTrue()
+      if (result.editOutcome !== null) {
+        expect(result.editOutcome.state).assertEqual(EditGuardState.CONFIRMED)
+        expect(result.editOutcome.content).assertEqual('new body')
+      }
+    })
+
+    it('guardsMainFloorPidZero', 0, (): void => {
+      /** 主楼在 HTML 通道 pid=0：不能被 guardPid>0 排除，旧缓存跳过、归一化接受。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      const main: PostInfo = createPost(0, 0)
+      main.content = 'old main body'
+      manager.replaceWith([main], 1, 3)
+      manager.posts[0].content = 'new main body'
+      manager.posts[0].uiRev = 1
+
+      const guard: EditContentGuard = new EditContentGuard()
+      guard.pid = 0
+      guard.oldContent = 'old main body'
+      guard.newContent = 'new main body'
+      const stale: PostInfo = createPost(0, 0)
+      stale.content = 'old main body'
+      const staleResult: MergePageResult = manager.mergePage([stale], 1, 3, undefined, guard)
+      expect(staleResult.updatedIndices.length).assertEqual(0)
+      expect(manager.posts[0].content).assertEqual('new main body')
+      expect(staleResult.editOutcome !== null).assertTrue()
+      if (staleResult.editOutcome !== null) {
+        expect(staleResult.editOutcome.pid).assertEqual(0)
+        expect(staleResult.editOutcome.state).assertEqual(EditGuardState.STALE)
+      }
+
+      const normalized: PostInfo = createPost(0, 0)
+      normalized.content = 'normalized main body'
+      const normalizedResult: MergePageResult = manager.mergePage([normalized], 1, 3, undefined, guard)
+      expect(normalizedResult.updatedIndices.length).assertEqual(1)
+      expect(manager.posts[0].content).assertEqual('normalized main body')
+      expect(normalizedResult.editOutcome !== null).assertTrue()
+      if (normalizedResult.editOutcome !== null) {
+        expect(normalizedResult.editOutcome.state).assertEqual(EditGuardState.NORMALIZED)
+      }
+    })
+
+    it('doesNotReportOutcomeForUnrelatedPid', 0, (): void => {
+      /** 保护只作用于被编辑 pid：其他楼层正常替换且本页不产生 editOutcome。 */
+      const manager: ThreadPaginationManager = new ThreadPaginationManager()
+      const peer: PostInfo = createPost(60, 60)
+      peer.content = 'peer old'
+      manager.replaceWith([createPost(50, 50), peer], 5, 8)
+      manager.posts[0].content = 'new body'
+      manager.posts[0].uiRev = 1
+
+      const guard: EditContentGuard = new EditContentGuard()
+      guard.pid = 50
+      guard.oldContent = 'old body'
+      guard.newContent = 'new body'
+      const peerFresh: PostInfo = createPost(60, 60)
+      peerFresh.content = 'peer new'
+      const result: MergePageResult = manager.mergePage([peerFresh], 5, 8, undefined, guard)
+
+      expect(result.updatedIndices.length).assertEqual(1)
+      expect(result.updatedIndices[0]).assertEqual(1)
+      expect(manager.posts[0].content).assertEqual('new body')
+      expect(manager.posts[1].content).assertEqual('peer new')
+      expect(result.editOutcome === null).assertTrue()
     })
   })
 

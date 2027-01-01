@@ -3,6 +3,7 @@ import { SerialQueue } from '../common/infra/SerialQueue'
 import { BaseStore } from './BaseStore'
 import { DomainIds, PersistenceCatalog } from '../common/persistence/PersistenceCatalog'
 import { DomainSpec } from '../common/persistence/PersistenceTypes'
+import { clearAllVoteSnapshots } from '../common/utils/VoteSync'
 
 const TAG = 'VoteStore'
 
@@ -62,6 +63,8 @@ export class VoteStore extends BaseStore<Object> {
     this.voteLoaded = false
     this.pollCache = {}
     this.pollLoaded = false
+    // 登出/清数据同时清空 VoteSync 内存快照，避免旧账号的乐观分数/已投状态残留
+    clearAllVoteSnapshots()
     super.reset()
   }
 

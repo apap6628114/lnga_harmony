@@ -1,9 +1,12 @@
 import { describe, it, expect } from '@ohos/hypium'
 import {
+  applyTreeEditGuard,
   mergeTreePage,
   LocalMergeResult,
   MergePageDecision,
-  resolveMergePage
+  resolveMergePage,
+  TreeEditGuardResult,
+  TreeEditGuardState
 } from '../main/ets/common/utils/ThreadTreeLocalMerge'
 import { PostInfo } from '../main/ets/model/PostInfo'
 import { buildThreadTree } from '../main/ets/common/utils/ThreadTreeBuilder'
@@ -208,6 +211,148 @@ export default function threadTreeLocalMergeTest(): void {
       const page: PostInfo[] = [createPost(2, 1, 'server')]
       const merged: LocalMergeResult = mergeTreePage(current, page, 0, 'local')
       expect(contentOf(merged.posts, 2)).assertEqual('server')
+    })
+  })
+
+  describe('ThreadTreeEditGuard', (): void => {
+    it('mergeTreePage_skipsOldCacheKeepingOptimisticBody', 0, (): void => {
+      /** 服务端返回编辑前旧正文：保留本地乐观正文，判定为 STALE，且不改写入参。 */
+      const local: PostInfo = createPost(2, 1, 'new-body')
+      local.score = 5
+      const current: PostInfo[] = [local]
+      const page: PostInfo[] = [createPost(2, 1, 'old-body')]
+      page[0].score = 1
+      const merged: LocalMergeResult = mergeTreePage(current, page, 2, 'new-body', 'old-body')
+      expect(contentOf(merged.posts, 2)).assertEqual('new-body')
+      expect(merged.posts[0].score).assertEqual(5)
+      expect(page[0].content).assertEqual('old-body')
+      expect(merged.guardOutcome !== null).assertTrue()
+      if (merged.guardOutcome !== null) {
+        expect(merged.guardOutcome.pid).assertEqual(2)
+        expect(merged.guardOutcome.state).assertEqual(TreeEditGuardState.STALE)
+        expect(merged.guardOutcome.content).assertEqual('new-body')
+      }
+    })
+
+    it('mergeTreePage_acceptsServerNormalizedBody', 0, (): void => {
+      /** 服务端返回既非旧正文也非提交正文：接受归一化正文，不再误当旧缓存丢弃。 */
+      const current: PostInfo[] = [createPost(2, 1, 'new-body')]
+      const page: PostInfo[] = [createPost(2, 1, 'normalized-body')]
+      const merged: LocalMergeResult = mergeTreePage(current, page, 2, 'new-body', 'old-body')
+      expect(contentOf(merged.posts, 2)).assertEqual('normalized-body')
+      expect(merged.replacedPids.length).assertEqual(1)
+      expect(merged.guardOutcome !== null).assertTrue()
+      if (merged.guardOutcome !== null) {
+        expect(merged.guardOutcome.state).assertEqual(TreeEditGuardState.NORMALIZED)
+        expect(merged.guardOutcome.content).assertEqual('normalized-body')
+      }
+    })
+
+    it('mergeTreePage_confirmsSubmittedBody', 0, (): void => {
+      /** 服务端返回提交正文：正常确认。 */
+      const current: PostInfo[] = [createPost(2, 1, 'new-body')]
+      const page: PostInfo[] = [createPost(2, 1, 'new-body')]
+      const merged: LocalMergeResult = mergeTreePage(current, page, 2, 'new-body', 'old-body')
+      expect(contentOf(merged.posts, 2)).assertEqual('new-body')
+      expect(merged.guardOutcome !== null).assertTrue()
+      if (merged.guardOutcome !== null) {
+        expect(merged.guardOutcome.state).assertEqual(TreeEditGuardState.CONFIRMED)
+      }
+    })
+
+    it('mergeTreePage_guardsMainFloorPidZero', 0, (): void => {
+      /** 主楼 pid=0：旧缓存跳过、归一化接受，不能被 guardPid>0 排除。 */
+      const current: PostInfo[] = [createPost(0, 0, 'new-main')]
+      const stale: PostInfo[] = [createPost(0, 0, 'old-main')]
+      const staleMerged: LocalMergeResult = mergeTreePage(current, stale, 0, 'new-main', 'old-main')
+      expect(contentOf(staleMerged.posts, 0)).assertEqual('new-main')
+      expect(staleMerged.guardOutcome !== null).assertTrue()
+      if (staleMerged.guardOutcome !== null) {
+        expect(staleMerged.guardOutcome.pid).assertEqual(0)
+        expect(staleMerged.guardOutcome.state).assertEqual(TreeEditGuardState.STALE)
+      }
+
+      const normalized: PostInfo[] = [createPost(0, 0, 'normalized-main')]
+      const normalizedMerged: LocalMergeResult =
+        mergeTreePage(current, normalized, 0, 'new-main', 'old-main')
+      expect(contentOf(normalizedMerged.posts, 0)).assertEqual('normalized-main')
+      expect(normalizedMerged.guardOutcome !== null).assertTrue()
+      if (normalizedMerged.guardOutcome !== null) {
+        expect(normalizedMerged.guardOutcome.state).assertEqual(TreeEditGuardState.NORMALIZED)
+      }
+    })
+
+    it('applyTreeEditGuard_protectsStaleInWholePosts', 0, (): void => {
+      /** 整帖重抓：服务端仍是旧正文时保留乐观正文，其余楼层与入参对象不被改写。 */
+      const main: PostInfo = createMainPost(1)
+      const edited: PostInfo = createPost(2, 1, 'old-body')
+      const other: PostInfo = createPost(3, 2, 'other-body')
+      const posts: PostInfo[] = [main, edited, other]
+      const guarded: TreeEditGuardResult = applyTreeEditGuard(posts, 2, 'new-body', 'old-body')
+      expect(guarded.posts.length).assertEqual(3)
+      expect(contentOf(guarded.posts, 2)).assertEqual('new-body')
+      expect(contentOf(guarded.posts, 3)).assertEqual('other-body')
+      expect(edited.content).assertEqual('old-body')
+      expect(guarded.outcome !== null).assertTrue()
+      if (guarded.outcome !== null) {
+        expect(guarded.outcome.pid).assertEqual(2)
+        expect(guarded.outcome.state).assertEqual(TreeEditGuardState.STALE)
+        expect(guarded.outcome.content).assertEqual('new-body')
+      }
+    })
+
+    it('applyTreeEditGuard_acceptsNormalizedAndConfirmedBodies', 0, (): void => {
+      /** 整帖重抓返回归一化正文/确认正文时接受服务端内容。 */
+      const normalizedPost: PostInfo = createPost(2, 1, 'normalized-body')
+      const normalizedResult: TreeEditGuardResult =
+        applyTreeEditGuard([normalizedPost], 2, 'new-body', 'old-body')
+      expect(contentOf(normalizedResult.posts, 2)).assertEqual('normalized-body')
+      expect(normalizedResult.outcome !== null).assertTrue()
+      if (normalizedResult.outcome !== null) {
+        expect(normalizedResult.outcome.state).assertEqual(TreeEditGuardState.NORMALIZED)
+      }
+
+      const confirmedPost: PostInfo = createPost(2, 1, 'new-body')
+      const confirmedResult: TreeEditGuardResult =
+        applyTreeEditGuard([confirmedPost], 2, 'new-body', 'old-body')
+      expect(contentOf(confirmedResult.posts, 2)).assertEqual('new-body')
+      expect(confirmedResult.outcome !== null).assertTrue()
+      if (confirmedResult.outcome !== null) {
+        expect(confirmedResult.outcome.state).assertEqual(TreeEditGuardState.CONFIRMED)
+      }
+    })
+
+    it('applyTreeEditGuard_guardsMainFloorPidZero', 0, (): void => {
+      /** 整帖重抓下主楼 pid=0 同样受保护。 */
+      const main: PostInfo = createMainPost(0)
+      main.content = 'old-main'
+      const stale: TreeEditGuardResult = applyTreeEditGuard([main], 0, 'new-main', 'old-main')
+      expect(contentOf(stale.posts, 0)).assertEqual('new-main')
+      expect(stale.outcome !== null).assertTrue()
+      if (stale.outcome !== null) {
+        expect(stale.outcome.pid).assertEqual(0)
+        expect(stale.outcome.state).assertEqual(TreeEditGuardState.STALE)
+      }
+
+      const normalizedMain: PostInfo = createMainPost(0)
+      normalizedMain.content = 'normalized-main'
+      const normalized: TreeEditGuardResult =
+        applyTreeEditGuard([normalizedMain], 0, 'new-main', 'old-main')
+      expect(contentOf(normalized.posts, 0)).assertEqual('normalized-main')
+      expect(normalized.outcome !== null).assertTrue()
+      if (normalized.outcome !== null) {
+        expect(normalized.outcome.state).assertEqual(TreeEditGuardState.NORMALIZED)
+      }
+    })
+
+    it('applyTreeEditGuard_reportsNoOutcomeWhenTargetMissing', 0, (): void => {
+      /** 目标楼层不在整帖结果中：不做任何替换，outcome 为 null 供调用方回退/重试判断。 */
+      const other: PostInfo = createPost(5, 3, 'body')
+      const guarded: TreeEditGuardResult = applyTreeEditGuard([other], 2, 'new-body', 'old-body')
+      expect(guarded.posts.length).assertEqual(1)
+      expect(guarded.posts[0].pid).assertEqual(5)
+      expect(guarded.posts[0].content).assertEqual('body')
+      expect(guarded.outcome === null).assertTrue()
     })
   })
 

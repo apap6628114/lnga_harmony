@@ -9,6 +9,7 @@ import { AiAgentPreset, PRESET_ENTRY_THREAD } from '../model/AiAgentPreset'
 import { routerStore, Screen } from '../store/RouterStore'
 import { votePost } from '../service/api/FavoriteApi'
 import { ThreadResult } from '../model/ThreadResult'
+import { EditSnapshot } from '../model/ThreadPageLoad'
 import type { PostReplyResult } from '../model/ThreadResult'
 import type { ThreadInfo } from '../model/Thread'
 import type { PostInfo } from '../model/PostInfo'
@@ -50,7 +51,11 @@ import { TitleScrollEffect } from '../common/utils/TitleScrollEffect'
 import { bumpAppStorageVersion } from '../common/utils/AppStorageVersion'
 import {
   clearAllVoteSnapshots,
+  POLL_VOTE_VERSION_KEY,
+  PollVoteSnapshot,
   publishVoteSnapshot,
+  reconcilePollSnapshot,
+  reconcileVoteSnapshot,
   readVoteSnapshot,
   THREAD_VOTE_VERSION_KEY,
   VoteSnapshot
@@ -121,10 +126,14 @@ import {
   stampRowContentRev
 } from '../common/utils/ThreadTreeRowDiff'
 import {
+  applyTreeEditGuard,
   mergeTreePage,
   LocalMergeResult,
   MergePageDecision,
-  resolveMergePage
+  resolveMergePage,
+  TreeEditGuardOutcome,
+  TreeEditGuardResult,
+  TreeEditGuardState
 } from '../common/utils/ThreadTreeLocalMerge'
 
 const logger = new Logger(DOMAIN_UI, 'ThreadTreePanel')
@@ -422,6 +431,14 @@ export struct ThreadTreePanel {
   private aiTaskDialogController?: CustomDialogController
   /** 引用楼层弹窗栈：首层使用页面遮罩，嵌套层逐层让位遮罩，离页/切帖统一关闭。 */
   private quoteDialogStack: QuoteDialogStack = new QuoteDialogStack()
+  /**
+   * 最近一次编辑提交的正文保护（编辑前旧正文 + 提交新正文）。
+   *
+   * 局部合并与整帖重抓回退都携带它：服务端返回旧缓存时保留乐观正文；返回新正文
+   * （确认）或归一化正文时接受并同步仍打开的引用弹窗。直到服务端接受、下一次编辑
+   * 覆盖、切帖或离页才清理。
+   */
+  private pendingEditGuard: EditSnapshot | null = null
   /** 待处理 AI 任务的楼层。 */
   private aiTaskPost: PostInfo | null = null
   /** 保存帖子弹窗控制器。 */
@@ -557,6 +574,7 @@ export struct ThreadTreePanel {
     // 使在途的定位目标失效：页面销毁后不得再定位
     this.pendingTarget = null
     this.targetState = LocateState.NONE
+    this.pendingEditGuard = null
     this.stopHoldingHandMonitoring()
     this.cancelWork()
     this.aiTaskDialogController = undefined
@@ -601,6 +619,7 @@ export struct ThreadTreePanel {
     this.partialTotalPages = 0
     // 增量状态：切帖必须整体归零，避免旧目标/旧行序列污染新帖
     this.pendingTarget = null
+    this.pendingEditGuard = null
     this.targetState = LocateState.NONE
     this.targetLabel = ''
     this.lastRows = []
@@ -681,6 +700,8 @@ export struct ThreadTreePanel {
    */
   private loadTree(keepSubject: boolean): void {
     this.fetchGeneration++
+    /* 整帖（重）抓会先清空会话投票快照：重建后的楼层模型直接来自服务端，
+       不存在旧快照盖住新分数的问题；主楼投票帖已投状态由 VoteStore 持久化恢复。 */
     clearAllVoteSnapshots()
     const generation: number = this.fetchGeneration
     clearTimeout(this.progressRecordTimer)
@@ -1057,17 +1078,41 @@ export struct ThreadTreePanel {
   private applyCommit(posts: PostInfo[], committedPages: number,
     skipAnchor: boolean = false): void {
     const isFirst: boolean = !this.treeReady
-    this.allPosts = posts
-    this.rebuildAllPidIndex(posts)
+    let nextPosts: PostInfo[] = posts
+    let acceptedGuard: EditSnapshot | null = null
+    const guard: EditSnapshot | null = this.pendingEditGuard
+    if (guard !== null) {
+      /* 整帖重抓回退路径：服务端仍是编辑前旧正文时保留乐观正文；返回新正文/归一化正文
+         时接受服务端内容，随后按实际正文同步仍打开的引用弹窗并清理保护。 */
+      const guarded: TreeEditGuardResult = applyTreeEditGuard(posts, guard.pid, guard.newContent,
+        guard.oldContent)
+      if (guarded.outcome !== null) {
+        nextPosts = guarded.posts
+        if (guarded.outcome.state !== TreeEditGuardState.STALE) {
+          acceptedGuard = guard
+        }
+      }
+    }
+    this.allPosts = nextPosts
+    this.rebuildAllPidIndex(nextPosts)
     // 抓取请求固定用空黑名单（保证引用图完整），遮蔽标记在提交时按当前黑名单统一补齐
     applyBlacklistStateToPosts(this.allPosts, appStore.settingsStore.getBlacklistIds())
     this.committedPages = committedPages
     if (isFirst) {
       this.applyThreadInfo(true, this.pendingCommitThreadInfo)
       // 首次提交只登记目标，不滚动：增量模型下「跳转」必须等目标真正进入树
-      this.recordBrowseHistoryOfCommit(posts)
+      this.recordBrowseHistoryOfCommit(nextPosts)
       this.syncTrackedOnOpen()
       this.phase = TreePagePhase.STREAMING
+    }
+    if (acceptedGuard !== null) {
+      const accepted: PostInfo | null = this.findAllPostByPid(acceptedGuard.pid)
+      if (accepted !== null) {
+        this.quoteDialogStack.syncPost(accepted)
+      }
+      if (this.pendingEditGuard === acceptedGuard) {
+        this.pendingEditGuard = null
+      }
     }
     this.rebuildTreePreservingState()
     this.applyRowsToDataSource(skipAnchor)
@@ -1078,7 +1123,8 @@ export struct ThreadTreePanel {
     }
     this.evaluatePendingTarget()
     logger.info('tree-panel commit tid=%{public}s pages=%{public}d posts=%{public}d rows=%{public}d first=%{public}s',
-      this.threadTid, committedPages, posts.length, this.treeDataSource.totalCount(), String(isFirst))
+      this.threadTid, committedPages, nextPosts.length, this.treeDataSource.totalCount(),
+      String(isFirst))
   }
 
   /**
@@ -2345,23 +2391,45 @@ export struct ThreadTreePanel {
    */
   private applyMergedPage(result: ThreadResult, pageNo: number, ctx: TreeSubmitContext): void {
     const isEdit: boolean = ctx.kind === TreeSubmitKind.EDIT
-    const guardPid: number = isEdit ? ctx.editPid : 0
-    const guardContent: string = isEdit ? ctx.text.replace(/\n/g, '<br/>') : ''
-    const merged: LocalMergeResult = mergeTreePage(this.allPosts, result.posts, guardPid, guardContent)
+    /* 编辑保护对所有补页统一生效（含回复/贴条触发的末页合并）：只要编辑尚未确认，
+       合并到被编辑楼层时旧缓存不得覆盖乐观正文；归一化/确认则按实际正文同步弹窗。 */
+    const guard: EditSnapshot | null = this.resolveMergeEditGuard(ctx)
+    let guardPid: number = 0
+    let guardContent: string = ''
+    let guardOldContent: string | undefined = undefined
+    if (guard !== null) {
+      guardPid = guard.pid
+      guardContent = guard.newContent
+      guardOldContent = guard.oldContent
+    }
+    const merged: LocalMergeResult = mergeTreePage(this.allPosts, result.posts, guardPid,
+      guardContent, guardOldContent)
     this.allPosts = merged.posts
-    if (isEdit && guardPid > 0) {
-      /* 服务端确认的正文若与乐观更新不同（归一化），同步给仍打开的引用弹窗。 */
-      let editedPost: PostInfo | null = null
-      for (let i: number = 0; i < this.allPosts.length; i++) {
-        if (this.allPosts[i].pid === guardPid) {
-          editedPost = this.allPosts[i]
-          break
+    let staleGuardPid: number = -1
+    const outcome: TreeEditGuardOutcome | null = merged.guardOutcome
+    if (guard !== null && outcome !== null) {
+      if (outcome.state === TreeEditGuardState.STALE) {
+        // 服务端仍是旧缓存：保留乐观正文与保护快照；该楼服务端分数同样可能过期，对账时跳过
+        staleGuardPid = outcome.pid
+      } else {
+        /* 确认/归一化：按实际生效正文同步给仍打开的引用弹窗，并清理保护（服务端已接受）。 */
+        let editedPost: PostInfo | null = null
+        for (let i: number = 0; i < this.allPosts.length; i++) {
+          if (this.allPosts[i].pid === outcome.pid) {
+            editedPost = this.allPosts[i]
+            break
+          }
+        }
+        if (editedPost !== null) {
+          this.quoteDialogStack.syncPost(editedPost)
+        }
+        if (this.pendingEditGuard !== null && this.pendingEditGuard.pid === outcome.pid) {
+          this.pendingEditGuard = null
         }
       }
-      if (editedPost !== null && editedPost.content !== guardContent) {
-        this.quoteDialogStack.syncPost(editedPost)
-      }
     }
+    // 合并成功后对账已有投票快照：刷新后的服务端分数/票数必须覆盖旧快照，避免组件读旧值
+    this.reconcileVoteSnapshots(result.posts, staleGuardPid)
     // 拷贝后写：this.pageByPid 可能直接指向抓取服务/缓存的 Map，原地 set 会污染它们
     const nextPageByPid: Map<number, number> = new Map<number, number>()
     this.pageByPid.forEach((value: number, pid: number): void => {
@@ -2385,20 +2453,21 @@ export struct ThreadTreePanel {
     logger.info('tree-panel merge tid=%{public}s page=%{public}d added=%{public}d replaced=%{public}d',
       this.threadTid, pageNo, merged.addedPids.length, merged.replacedPids.length)
     const target: number = isEdit ? ctx.editPid : ctx.newPid
-    if (target <= 0 || !merged.contains(target)) {
-      if (isEdit) {
-        // 编辑目标不在返回页：本地正文仍是旧版、pageByPid 也可能已错，只能整帖重抓纠正
+    if (isEdit) {
+      if (target < 0 || !merged.contains(target)) {
+        // 编辑目标不在返回页：本地正文仍是旧版、pageByPid 也可能已错，只能整帖重抓纠正；
+        // pendingEditGuard 保留，整帖重抓时继续保护乐观正文/接受归一化正文（含主楼 pid=0）
         logger.warn('tree-panel edit target missing page=%{public}d pid=%{public}d',
           pageNo, ctx.editPid)
         this.loadTree(true)
         return
       }
-      // 服务端还没刷出这一楼（审核 / CDN 延迟）：不制造幽灵数据，也不整帖重抓
-      appStore.showToast('内容已提交，稍后刷新可见')
+      // 编辑原地生效，不移动视口
       return
     }
-    if (isEdit) {
-      // 编辑原地生效，不移动视口
+    if (target <= 0 || !merged.contains(target)) {
+      // 服务端还没刷出这一楼（审核 / CDN 延迟）：不制造幽灵数据，也不整帖重抓
+      appStore.showToast('内容已提交，稍后刷新可见')
       return
     }
     if (this.treeModel === null || !this.treeModel.postByPid.has(target)) {
@@ -2407,6 +2476,31 @@ export struct ThreadTreePanel {
       return
     }
     this.focusPost(target)
+  }
+
+  /**
+   * 解析本次补页应携带的编辑保护。
+   *
+   * - 编辑提交：用 `ctx` 随请求携带的目标 pid / 旧正文 / 提交正文构造保护（与
+   *   `pendingEditGuard` 同源）；主楼 `pid=0` 合法，`editPid<0` 才表示无目标；
+   * - 回复/贴条触发的合并：若仍有未确认的编辑，沿用面板 `pendingEditGuard`，
+   *   避免非编辑合并把乐观正文覆盖回旧缓存。
+   *
+   * @param ctx - 提交上下文
+   * @returns 编辑保护；无需保护时返回 null
+   */
+  private resolveMergeEditGuard(ctx: TreeSubmitContext): EditSnapshot | null {
+    if (ctx.kind === TreeSubmitKind.EDIT) {
+      if (ctx.editPid < 0) {
+        return null
+      }
+      const guard: EditSnapshot = new EditSnapshot()
+      guard.pid = ctx.editPid
+      guard.oldContent = ctx.oldContent
+      guard.newContent = ctx.text.replace(/\n/g, '<br/>')
+      return guard
+    }
+    return this.pendingEditGuard
   }
 
   /**
@@ -2483,16 +2577,30 @@ export struct ThreadTreePanel {
       throw new Error(result.error || '编辑失败')
     }
     const target: PostInfo | null = replyManager.targetPost
+    const normalizedContent: string = text.replace(/\n/g, '<br/>')
+    let editPid: number = -1
+    let oldContent: string = ''
     if (target !== null) {
-      // 引用弹窗保留在编辑器下方：直接同步编辑后的楼层正文。
+      editPid = target.pid
+      /* 旧正文须在改写 target 之前读取（优先取全帖真源对象，避免拿旧 @Prop 拷贝）；
+         与提交正文一起构成编辑保护，供局部合并与整帖重抓回退区分旧缓存/归一化/确认。 */
+      const canonical: PostInfo | null = this.findAllPostByPid(target.pid)
+      oldContent = canonical !== null ? canonical.content : target.content
+      const guard: EditSnapshot = new EditSnapshot()
+      guard.pid = target.pid
+      guard.oldContent = oldContent
+      guard.newContent = normalizedContent
+      this.pendingEditGuard = guard
+      // 引用弹窗保留在编辑器下方：直接同步编辑后的乐观正文。
       target.uiRev++
-      target.content = text.replace(/\n/g, '<br/>')
+      target.content = normalizedContent
       this.quoteDialogStack.syncPost(target)
     }
     const ctx: TreeSubmitContext = new TreeSubmitContext()
     ctx.kind = TreeSubmitKind.EDIT
-    ctx.editPid = target !== null ? target.pid : 0
+    ctx.editPid = editPid
     ctx.text = text
+    ctx.oldContent = oldContent
     ctx.toast = '编辑成功'
     this.consumeSubmitResult(ctx)
   }
@@ -2630,6 +2738,47 @@ export struct ThreadTreePanel {
       appStore.showToast(result.message)
     }
     return result
+  }
+
+  /**
+   * 补页/静默合并成功后对账已存在的投票快照。
+   *
+   * `PostVoteBar` / `PostPoll` 初始化与版本更新优先读快照；若刷新后不更新快照，旧快照
+   * 里的乐观分数会盖住服务端最新分数。这里只对已有快照的 pid 写入服务端
+   * `score/score_2` 与页面当前 `votedUpPids/votedDownPids` 并推进版本号；主楼投票帖快照
+   * 存在且 `post.vote` 可解析时更新投票数据并保留已投状态。没有快照的 pid 不创建。
+   *
+   * @param posts - 本次补页/合并实际生效的服务端楼层
+   * @param skipPid - 需跳过的 pid（编辑旧缓存受保护时该楼服务端分数同样可能过期）；无则传 -1
+   */
+  private reconcileVoteSnapshots(posts: PostInfo[], skipPid: number): void {
+    const uid: string = appStore.auth.uid
+    let voteUpdated: boolean = false
+    let pollUpdated: boolean = false
+    for (let i: number = 0; i < posts.length; i++) {
+      const post: PostInfo = posts[i]
+      if (post.pid === skipPid) {
+        continue
+      }
+      const pidKey: string = String(post.pid)
+      const snapshot: VoteSnapshot | undefined = reconcileVoteSnapshot(uid, post.pid,
+        post.score, post.score_2, this.votedUpPids.has(pidKey), this.votedDownPids.has(pidKey))
+      if (snapshot !== undefined) {
+        voteUpdated = true
+      }
+      if (post.lou === 0) {
+        const poll: PollVoteSnapshot | undefined = reconcilePollSnapshot(uid, post.tid, post.vote)
+        if (poll !== undefined) {
+          pollUpdated = true
+        }
+      }
+    }
+    if (voteUpdated) {
+      bumpAppStorageVersion(THREAD_VOTE_VERSION_KEY)
+    }
+    if (pollUpdated) {
+      bumpAppStorageVersion(POLL_VOTE_VERSION_KEY)
+    }
   }
 
   /**

@@ -78,6 +78,9 @@ import {
 import { buildThreadMenuItems, ThreadMenuHost } from '../common/components/thread-menu/ThreadMenuItems'
 import { saveThreadWithToast, submitThreadTrack } from '../common/utils/ThreadPageActions'
 import {
+  EditContentGuard,
+  EditGuardOutcome,
+  EditGuardState,
   MergePageResult,
   resolveRefreshPlan,
   ThreadPaginationManager,
@@ -95,7 +98,11 @@ import { TitleScrollEffect } from '../common/utils/TitleScrollEffect'
 import { bumpAppStorageVersion } from '../common/utils/AppStorageVersion'
 import {
   clearAllVoteSnapshots,
+  POLL_VOTE_VERSION_KEY,
+  PollVoteSnapshot,
   publishVoteSnapshot,
+  reconcilePollSnapshot,
+  reconcileVoteSnapshot,
   readVoteSnapshot,
   THREAD_VOTE_VERSION_KEY,
   VoteSnapshot
@@ -271,6 +278,9 @@ export struct ThreadPanel {
     this.refreshToken++
     this.refreshingReplies = false
     this.busyEdge = 0
+    /* 会话切换（REPLACE / 切帖 / 离页）后旧编辑快照不再适用：其乐观正文已随旧窗口
+       一起失效，必须清理，避免把保护错误地套到新窗口内容上。 */
+    this.lastEditSnapshot = null
   }
 
   /**
@@ -290,6 +300,115 @@ export struct ThreadPanel {
     if (active !== undefined) {
       active.result.posts = this.mgr.posts
       active.pages = this.mgr.pageOfIndex
+    }
+  }
+
+  /**
+   * 把当前待保护的编辑快照转为 mergePage 的三态编辑保护。
+   *
+   * 主动刷新、回复后静默刷新（包括非 EDIT 合并）都必须携带同一保护：只要服务端尚未
+   * 确认这次编辑，任何合并到被编辑楼层的路径都不得用旧缓存正文覆盖乐观正文。
+   *
+   * @returns 编辑保护；没有待确认编辑时返回 undefined
+   */
+  private currentEditGuard(): EditContentGuard | undefined {
+    const snapshot: EditSnapshot | null = this.lastEditSnapshot
+    if (snapshot === null) {
+      return undefined
+    }
+    const guard: EditContentGuard = new EditContentGuard()
+    guard.pid = snapshot.pid
+    guard.oldContent = snapshot.oldContent
+    guard.newContent = snapshot.newContent
+    return guard
+  }
+
+  /**
+   * 处理合并结果的编辑保护判定。
+   *
+   * - 旧缓存（STALE）：mergePage 已保留乐观正文，这里不误把旧正文同步给引用弹窗，
+   *   并保留快照等待下一次刷新确认；
+   * - 归一化（NORMALIZED）或确认（CONFIRMED）：按实际生效正文同步仍打开的引用弹窗，
+   *   并清理编辑快照（服务端已接受本次编辑）。
+   *
+   * @param result - mergePage 结果
+   */
+  private applyEditMergeOutcome(result: MergePageResult): void {
+    const outcome: EditGuardOutcome | null = result.editOutcome
+    if (outcome === null) {
+      return
+    }
+    if (outcome.state === EditGuardState.STALE) {
+      return
+    }
+    const editedIndex: number = this.mgr.findPostIndex(outcome.pid)
+    if (editedIndex >= 0) {
+      this.quoteDialogStack.syncPost(this.mgr.posts[editedIndex])
+    }
+    const snapshot: EditSnapshot | null = this.lastEditSnapshot
+    if (snapshot !== null && snapshot.pid === outcome.pid) {
+      this.lastEditSnapshot = null
+    }
+  }
+
+  /**
+   * 收集一次合并实际替换/追加到窗口的帖子，供投票快照对账使用。
+   *
+   * 编辑保护跳过旧缓存时不产生 updatedIndices，自然不会被对账；归一化/确认后的
+   * 楼层在窗口内是服务端最新对象。
+   *
+   * @param result - mergePage 结果
+   * @param target - 收集目标数组
+   */
+  private collectMergedPosts(result: MergePageResult, target: PostInfo[]): void {
+    for (let i: number = 0; i < result.updatedIndices.length; i++) {
+      const index: number = result.updatedIndices[i]
+      if (index >= 0 && index < this.mgr.posts.length) {
+        target.push(this.mgr.posts[index])
+      }
+    }
+    for (let i: number = 0; i < result.appendedPosts.length; i++) {
+      target.push(result.appendedPosts[i])
+    }
+  }
+
+  /**
+   * 刷新/静默合并成功后对账已存在的投票快照。
+   *
+   * 组件初始化与版本更新优先读快照；若刷新后不更新快照，旧快照里的乐观分数会盖住
+   * 服务端最新分数。这里只对已有快照的 pid 写入服务端 `score/score_2` 与页面当前
+   * `votedUpPids/votedDownPids`，并推进版本号让所有已挂载实例重新应用；主楼投票帖
+   * 快照存在且 `post.vote` 可解析时更新投票数据并保留已投状态。没有快照的 pid 不创建。
+   *
+   * @param posts - 本次合并实际生效的楼层
+   */
+  private reconcileVoteSnapshots(posts: PostInfo[]): void {
+    if (posts.length === 0) {
+      return
+    }
+    const uid: string = appStore.auth.uid
+    let voteUpdated: boolean = false
+    let pollUpdated: boolean = false
+    for (let i: number = 0; i < posts.length; i++) {
+      const post: PostInfo = posts[i]
+      const pidKey: string = String(post.pid)
+      const snapshot: VoteSnapshot | undefined = reconcileVoteSnapshot(uid, post.pid,
+        post.score, post.score_2, this.votedUpPids.has(pidKey), this.votedDownPids.has(pidKey))
+      if (snapshot !== undefined) {
+        voteUpdated = true
+      }
+      if (post.lou === 0) {
+        const poll: PollVoteSnapshot | undefined = reconcilePollSnapshot(uid, post.tid, post.vote)
+        if (poll !== undefined) {
+          pollUpdated = true
+        }
+      }
+    }
+    if (voteUpdated) {
+      bumpAppStorageVersion(THREAD_VOTE_VERSION_KEY)
+    }
+    if (pollUpdated) {
+      bumpAppStorageVersion(POLL_VOTE_VERSION_KEY)
     }
   }
 
@@ -1650,6 +1769,7 @@ export struct ThreadPanel {
     let addedCount: number = 0
     const previousTotal: number = this.mgr.totalPages
     const previousWindowEnd: number = this.mgr.loadedPageEnd
+    const affectedPosts: PostInfo[] = []
     this.panes = this.panes.filter((pane: ThreadPane): boolean => pane.id === this.activeId)
     this.pageRequests.clear()
     this.refreshingReplies = true
@@ -1666,7 +1786,9 @@ export struct ThreadPanel {
           lastPage = Math.max(page, result.pagination.totalPages)
         }
         const mergeResult: MergePageResult = this.mgr.mergePage(
-          result.posts, page, result.pagination.totalPages)
+          result.posts, page, result.pagination.totalPages, undefined, this.currentEditGuard())
+        this.applyEditMergeOutcome(mergeResult)
+        this.collectMergedPosts(mergeResult, affectedPosts)
         for (let i: number = 0; i < mergeResult.updatedIndices.length; i++) {
           const index: number = mergeResult.updatedIndices[i]
           this.postsDataSource.updateAt(index, this.mgr.posts[index])
@@ -1680,6 +1802,7 @@ export struct ThreadPanel {
         }
       }
       if (token !== this.refreshToken || generation !== this.mgr.getGeneration()) return
+      this.reconcileVoteSnapshots(affectedPosts)
       this.syncActivePaneWindow()
       this.showRefreshResultToast(plan, addedCount, this.mgr.totalPages !== previousTotal)
     } catch (error) {
@@ -2329,7 +2452,7 @@ export struct ThreadPanel {
     }
     if (editPid.length > 0) {
       appStore.showToastAction('编辑成功', '前往查看', () => {
-        this.goToRepliedPost(editPid)
+        this.goToRepliedPost(editPid, true)
       })
     } else {
       // 异常情况下无定位目标：仅提示成功
@@ -2405,6 +2528,7 @@ export struct ThreadPanel {
     let page: number = refreshPage
     let attempts: number = 0
     const previousWindowEnd: number = this.mgr.loadedPageEnd
+    const affectedPosts: PostInfo[] = []
     try {
       while (attempts < 3) {
         attempts++
@@ -2427,17 +2551,13 @@ export struct ThreadPanel {
           return
         }
         const resolvedPage: number = result.pagination.page > 0 ? result.pagination.page : page
-        // 编辑场景：read.php/CDN 缓存可能未失效，返回的仍是编辑前旧正文。
-        // 构造保护映射（pid → 刚提交的新正文），mergePage 见非新正文则跳过覆盖，
-        // 保留乐观更新结果；缓存失效返回新正文时与保护值一致，正常覆盖确认。
-        let protectedContent: Map<number, string> | undefined = undefined
-        if (type === ReplyType.EDIT && this.lastEditSnapshot !== null) {
-          protectedContent = new Map<number, string>()
-          protectedContent.set(this.lastEditSnapshot.pid, this.lastEditSnapshot.newContent)
-        }
+        // 编辑保护对所有静默刷新路径统一生效（含回复/贴条触发的合并）：只要编辑快照
+        // 尚未确认，服务端返回旧缓存时保留乐观正文、归一化/确认时按实际正文同步弹窗。
         const mergeResult: MergePageResult = this.mgr.mergePage(
-          result.posts, resolvedPage, result.pagination.totalPages, protectedContent
+          result.posts, resolvedPage, result.pagination.totalPages, undefined, this.currentEditGuard()
         )
+        this.applyEditMergeOutcome(mergeResult)
+        this.collectMergedPosts(mergeResult, affectedPosts)
         for (let i: number = 0; i < mergeResult.updatedIndices.length; i++) {
           const idx: number = mergeResult.updatedIndices[i]
           this.postsDataSource.updateAt(idx, this.mgr.posts[idx])
@@ -2463,17 +2583,6 @@ export struct ThreadPanel {
             String(type), page, resolvedPage, this.mgr.totalPages,
             this.mgr.loadedPageStart, this.mgr.loadedPageEnd, result.posts.length, generation
           )
-        }
-        if (type === ReplyType.EDIT && this.lastEditSnapshot !== null) {
-          /* 编辑静默刷新返回服务端正文：若与乐观更新后的正文不一致（服务端归一化），
-             再同步一次仍打开的引用弹窗；旧缓存被 protectedContent 挡下时两者相等、无需重建。 */
-          const editedIndex: number = this.mgr.findPostIndex(this.lastEditSnapshot.pid)
-          if (editedIndex >= 0) {
-            const editedPost: PostInfo = this.mgr.posts[editedIndex]
-            if (editedPost.content !== this.lastEditSnapshot.newContent) {
-              this.quoteDialogStack.syncPost(editedPost)
-            }
-          }
         }
         logger.info(
           'reply-silent-merge tid=%{public}s page=%{public}d total=%{public}d updated=%{public}d ' +
@@ -2520,6 +2629,7 @@ export struct ThreadPanel {
     if (generation !== this.mgr.getGeneration()) {
       return
     }
+    this.reconcileVoteSnapshots(affectedPosts)
     this.syncActivePaneWindow()
     this.triggerPrefetches()
     this.scheduleReconcile(generation)
@@ -2545,8 +2655,9 @@ export struct ThreadPanel {
    * 回调可能晚于本面板销毁触发，因此入口先校验 List 挂载状态。
    *
    * @param candidatePid - 候选目标楼层 pid（可为空，见解析链）
+   * @param allowMainFloorPid - 是否允许 `'0'` 作为主楼合法 pid（编辑主楼场景；回复响应的 `'0'` 仍是异常哨兵）
    */
-  private goToRepliedPost(candidatePid: string): void {
+  private goToRepliedPost(candidatePid: string, allowMainFloorPid: boolean = false): void {
     if (this.isSavedSource()) {
       // 离线存档不含回复后的新楼层，直接提示，避免误导性的
       // 「该楼层不存在或已删除」单帖兜底
@@ -2566,8 +2677,9 @@ export struct ThreadPanel {
     if (pid.length === 0) {
       pid = this.lastRepliedPid
     }
-    // '0' 是异常的哨兵值（服务端 pid 不可能为 0），视为无 pid
-    if (pid === '0') {
+    // 回复响应里的 '0' 是异常哨兵值（视为无 pid）；但主楼在 HTML 通道 pid=0 是合法值，
+    // 编辑主楼时若窗口内确实存在该楼则保留为目标（窗口内不存在仍退回末页兜底）。
+    if (pid === '0' && (!allowMainFloorPid || this.mgr.findPostIndex(0) < 0)) {
       pid = ''
     }
     logger.info(
