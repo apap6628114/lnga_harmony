@@ -9,6 +9,10 @@
  * 排序依据：高频在上、组内由粗到细（如阅读组按「结构 → 翻页 → 预取 → 续读」）、
  * 不可逆动作最后且与普通工具项分开。新增设置项时先判断归属组，**不要**按功能上线
  * 顺序往列表末尾追加（旧版就是这样堆出 8 个无语义块、首屏全是低频项的）。
+ *
+ * 选项之间的依赖关系统一由 `SettingsDependencyPolicy` 判定：当前条件下不生效的行
+ * 置灰并拦截交互，行内副标题说明原因，**不重置已保存的值**（条件恢复后按原值生效）；
+ * 部分生效的项（如预加载页数）保持可调，只在副标题里说明当前适用范围。
  */
 
 
@@ -41,6 +45,7 @@ import { draftStore } from '../common/managers/DraftStore'
 import { draftMediaStore } from '../common/media/DraftMediaStore'
 import { removeDirRecursively } from '../common/utils/FileUtils'
 import { pickDocumentToSave, writeTextToUri } from '../common/utils/FilePickUtils'
+import { SettingsDependencyPolicy } from '../common/utils/SettingsDependencyPolicy'
 
 @Component
 export struct SettingsPanel {
@@ -60,15 +65,28 @@ export struct SettingsPanel {
    * 不能只写日志（设计文档 §5.5）。
    */
   @StorageProp('migrationStatus') migrationStatus: string = ''
+  /** 智感握姿（镜像状态，驱动「功能键靠左」的可用态）。 */
   @State private gripEnabled: boolean = appStore.settings.smartGrip
+  /** 功能键方向（镜像状态，禁用时不会写入）。 */
+  @State private manualLeft: boolean = appStore.settings.manualLeft
   @State cacheSizeText: string = ''
   @State clearingCache: boolean = false
-  @State imageStrategyBadge: string = '始终加载'
-  @State threadNavBadge: string = '无缝加载'
-  @State private threadRenderBadge: string = '列表'
+  /**
+   * 阅读 / 显示设置镜像。
+   *
+   * V1 只观测 `@State` 本身，`appStore.settings` 是普通对象字段；设置页内改一项后，
+   * 依赖它的行的可用态与角标必须从这里重新求值。每个镜像只在对应回调里与 store
+   * 同步写入，口径与持久化字段一一对应。
+   */
+  @State private threadRenderMode: string = appStore.settings.threadRenderMode
+  @State private threadNavMode: string = appStore.settings.threadNavMode
+  @State private prefetchPageCount: number = appStore.settings.prefetchPageCount
+  @State private quoteDialogEnabled: boolean = appStore.settings.quoteDialogEnabled
+  @State private swipePageEnabled: boolean = appStore.settings.swipePageEnabled
   @State private progressEnabled: boolean = appStore.settings.recordReadingProgress
-  @State private pagedReading: boolean = appStore.settings.threadNavMode === ThreadNavMode.PAGE
-  @State prefetchPageBadge: string = '1 页'
+  @State private autoResumeReading: boolean = appStore.settings.autoResumeReading
+  @State private imageLoadStrategy: string = appStore.settings.imageLoadStrategy
+  @State private showTopicPreview: boolean = appStore.settings.showTopicPreview
   @State aiProviderBadge: string = '未配置 AI'
   /** 标题栏渐变模糊与偏色的滚动联动进度。 */
   @State titleScrollEffectProgress: number = 0
@@ -191,10 +209,6 @@ export struct SettingsPanel {
 
   aboutToAppear(): void {
     this.refreshCacheSize()
-    this.imageStrategyBadge = this.imageStrategyLabel(appStore.settings.imageLoadStrategy)
-    this.threadNavBadge = this.threadNavLabel(appStore.settings.threadNavMode)
-    this.threadRenderBadge = this.threadRenderLabel(appStore.settings.threadRenderMode)
-    this.prefetchPageBadge = this.prefetchPageLabel(appStore.settings.prefetchPageCount)
     this.updateAiBadge()
   }
 
@@ -419,13 +433,15 @@ export struct SettingsPanel {
   }
 
   private showThreadNavPicker(): void {
+    if (!this.canUseThreadNav()) {
+      return
+    }
     const radio: SelectRadioResult = this.buildRadioContent(
       this.threadNavOptions(),
-      parseInt(appStore.settings.threadNavMode),
+      parseInt(this.threadNavMode),
       (v: number): void => {
         appStore.settingsStore.setThreadNavMode(String(v))
-        this.pagedReading = String(v) === ThreadNavMode.PAGE
-        this.threadNavBadge = this.threadNavLabel(String(v))
+        this.threadNavMode = String(v)
       }
     )
     this.threadNavDialogController = new CustomDialogController({
@@ -460,10 +476,10 @@ export struct SettingsPanel {
   private showThreadRenderPicker(): void {
     const radio: SelectRadioResult = this.buildRadioContent(
       this.threadRenderOptions(),
-      parseInt(appStore.settings.threadRenderMode),
+      parseInt(this.threadRenderMode),
       (v: number): void => {
         appStore.settingsStore.setThreadRenderMode(String(v))
-        this.threadRenderBadge = this.threadRenderLabel(String(v))
+        this.threadRenderMode = String(v)
       }
     )
     this.threadRenderDialogController = new CustomDialogController({
@@ -502,10 +518,10 @@ export struct SettingsPanel {
   private showPrefetchPagePicker(): void {
     const radio: SelectRadioResult = this.buildRadioContent(
       this.prefetchPageOptions(),
-      appStore.settings.prefetchPageCount,
+      this.prefetchPageCount,
       (v: number): void => {
         appStore.settingsStore.setPrefetchPageCount(v)
-        this.prefetchPageBadge = this.prefetchPageLabel(v)
+        this.prefetchPageCount = v
       }
     )
     this.prefetchPageDialogController = new CustomDialogController({
@@ -526,10 +542,10 @@ export struct SettingsPanel {
   private showImageStrategyPicker(): void {
     const radio: SelectRadioResult = this.buildRadioContent(
       this.imageStrategyOptions(),
-      parseInt(appStore.settings.imageLoadStrategy),
+      parseInt(this.imageLoadStrategy),
       (v: number): void => {
         appStore.settingsStore.setImageLoadStrategy(String(v))
-        this.imageStrategyBadge = this.imageStrategyLabel(String(v))
+        this.imageLoadStrategy = String(v)
       }
     )
     this.imageStrategyDialogController = new CustomDialogController({
@@ -566,6 +582,138 @@ export struct SettingsPanel {
     } else {
       this.aiProviderBadge = '未配置 AI'
     }
+  }
+
+  /**
+   * 当前阅读样式是否为递进树。
+   *
+   * @returns 是否递进树
+   */
+  private isTreeReading(): boolean {
+    return SettingsDependencyPolicy.isTreeRenderMode(this.threadRenderMode)
+  }
+
+  /**
+   * 帖子楼层导航在当前样式下是否可用。
+   *
+   * @returns 是否可用
+   */
+  private canUseThreadNav(): boolean {
+    return SettingsDependencyPolicy.isThreadNavAvailable(this.threadRenderMode)
+  }
+
+  /**
+   * 左右滑动翻页在当前样式与楼层导航下是否可调。
+   *
+   * @returns 是否可调
+   */
+  private canUseSwipePage(): boolean {
+    return SettingsDependencyPolicy.isSwipePageAvailable(this.threadRenderMode, this.threadNavMode)
+  }
+
+  /**
+   * 自动恢复阅读位置是否可调。
+   *
+   * @returns 是否可调
+   */
+  private canAutoResume(): boolean {
+    return SettingsDependencyPolicy.isAutoResumeAvailable(this.progressEnabled)
+  }
+
+  /**
+   * 功能键靠左是否可调。
+   *
+   * @returns 是否可调
+   */
+  private canManualGripSide(): boolean {
+    return SettingsDependencyPolicy.isManualGripSideAvailable(this.gripEnabled)
+  }
+
+  /**
+   * 显示帖子预览图是否可调。
+   *
+   * @returns 是否可调
+   */
+  private canShowTopicPreview(): boolean {
+    return SettingsDependencyPolicy.isTopicPreviewAvailable(this.imageLoadStrategy)
+  }
+
+  /**
+   * 帖子楼层导航行的副标题。
+   *
+   * @returns 不可用时说明原因，可用时为空串
+   */
+  private threadNavHint(): string {
+    return this.canUseThreadNav() ? '' : '仅列表阅读样式生效（设置已保留）'
+  }
+
+  /**
+   * 左右滑动翻页行的副标题：区分缺的是列表样式还是传统翻页。
+   *
+   * @returns 不可用时说明原因，可用时为空串
+   */
+  private swipePageHint(): string {
+    if (!this.canUseThreadNav()) {
+      return '仅列表阅读样式生效（设置已保留）'
+    }
+    if (this.threadNavMode !== ThreadNavMode.PAGE) {
+      return '需先选择传统翻页'
+    }
+    return ''
+  }
+
+  /**
+   * 预加载页数行的副标题：帖子连续窗口不预加载时说明它仍作用于主题列表。
+   *
+   * @returns 适用范围说明，帖子与主题列表都生效时为空串
+   */
+  private prefetchHint(): string {
+    if (SettingsDependencyPolicy.isThreadPrefetchAvailable(this.threadRenderMode, this.threadNavMode)) {
+      return ''
+    }
+    return '当前仅用于主题列表预加载'
+  }
+
+  /**
+   * 弹窗查看引用楼层行的副标题：树页同样消费该设置，避免被误认为失效。
+   *
+   * @returns 递进树下的适用范围说明
+   */
+  private quoteDialogHint(): string {
+    return this.isTreeReading() ? '递进树下同样生效（点击帖内楼层链接）' : ''
+  }
+
+  /**
+   * 自动恢复阅读位置行的副标题。
+   *
+   * @returns 不可用时说明原因，可用时为空串
+   */
+  private autoResumeHint(): string {
+    return this.canAutoResume() ? '' : '需先开启记录阅读进度'
+  }
+
+  /**
+   * 功能键靠左行的副标题。
+   *
+   * @returns 不可用时说明原因，可用时为空串
+   */
+  private manualLeftHint(): string {
+    return this.canManualGripSide() ? '' : '需先关闭智感握姿'
+  }
+
+  /**
+   * 显示帖子预览图行的副标题：说明图片加载模式带来的限制。
+   *
+   * @returns 当前图片策略下的适用范围说明
+   */
+  private topicPreviewHint(): string {
+    if (this.imageLoadStrategy === ImageLoadStrategy.MANUAL) {
+      return '手动加载模式下不显示预览图（设置已保留）'
+    }
+    if (this.imageLoadStrategy === ImageLoadStrategy.WIFI_ONLY) {
+      return '仅 WiFi 下显示预览图'
+    }
+    return ''
   }
 
   build() {
@@ -650,7 +798,7 @@ export struct SettingsPanel {
   readingContent() {
     SettingPickerRow({
       iconRes: $r('app.media.settings_thread_tree'), iconColor: SettingsIconColors.threadRender, label: '帖子阅读样式',
-      badgeText: this.threadRenderBadge,
+      badgeText: this.threadRenderLabel(this.threadRenderMode),
       onAction: () => {
         this.showThreadRenderPicker()
       }
@@ -661,8 +809,10 @@ export struct SettingsPanel {
     SettingToggleRow({
       iconRes: $r('app.media.settings_thread_tree'), iconColor: SettingsIconColors.threadRender,
       label: '弹窗查看引用楼层',
-      isOn: appStore.settings.quoteDialogEnabled,
+      isOn: this.quoteDialogEnabled,
+      subtitle: this.quoteDialogHint(),
       onChange: (v: boolean) => {
+        this.quoteDialogEnabled = v
         appStore.settingsStore.setQuoteDialogEnabled(v)
       }
     })
@@ -672,7 +822,9 @@ export struct SettingsPanel {
     SettingPickerRow({
       iconRes: $r('app.media.settings_thread_navigation'), iconColor: SettingsIconColors.threadNavigation,
       label: '帖子楼层导航',
-      badgeText: this.threadNavBadge,
+      badgeText: this.threadNavLabel(this.threadNavMode),
+      subtitle: this.threadNavHint(),
+      isEnabled: this.canUseThreadNav(),
       onAction: () => {
         this.showThreadNavPicker()
       }
@@ -683,19 +835,24 @@ export struct SettingsPanel {
     SettingToggleRow({
       iconRes: $r('app.media.settings_thread_navigation'), iconColor: SettingsIconColors.threadNavigation,
       label: '左右滑动翻页',
-      isOn: appStore.settings.swipePageEnabled,
+      isOn: this.swipePageEnabled,
+      subtitle: this.swipePageHint(),
+      isEnabled: this.canUseSwipePage(),
       onChange: (v: boolean) => {
+        if (!this.canUseSwipePage()) {
+          return
+        }
+        this.swipePageEnabled = v
         appStore.settingsStore.setSwipePageEnabled(v)
       }
     })
-    .enabled(this.pagedReading)
-    .opacity(this.pagedReading ? 1 : 0.4)
 
     SettingGroupDivider()
 
     SettingPickerRow({
       iconRes: $r('app.media.settings_page_prefetch'), iconColor: SettingsIconColors.pagePrefetch, label: '预加载页数',
-      badgeText: this.prefetchPageBadge,
+      badgeText: this.prefetchPageLabel(this.prefetchPageCount),
+      subtitle: this.prefetchHint(),
       onAction: () => {
         this.showPrefetchPagePicker()
       }
@@ -718,13 +875,17 @@ export struct SettingsPanel {
     SettingToggleRow({
       iconRes: $r('app.media.settings_reading_progress'), iconColor: SettingsIconColors.readingProgress,
       label: '自动恢复阅读位置',
-      isOn: appStore.settings.autoResumeReading,
+      isOn: this.autoResumeReading,
+      subtitle: this.autoResumeHint(),
+      isEnabled: this.canAutoResume(),
       onChange: (v: boolean) => {
+        if (!this.canAutoResume()) {
+          return
+        }
+        this.autoResumeReading = v
         appStore.settingsStore.setAutoResumeReading(v)
       }
     })
-    .enabled(this.progressEnabled)
-    .opacity(this.progressEnabled ? 1 : 0.4)
   }
 
   /** 「显示与加载」组：先定加载策略，再定显示什么（三个与图片/正文显示相关的项相邻）。 */
@@ -732,7 +893,7 @@ export struct SettingsPanel {
   displayContent() {
     SettingPickerRow({
       iconRes: $r('app.media.settings_image_loading'), iconColor: SettingsIconColors.imageLoading, label: '图片加载模式',
-      badgeText: this.imageStrategyBadge,
+      badgeText: this.imageStrategyLabel(this.imageLoadStrategy),
       onAction: () => {
         this.showImageStrategyPicker()
       }
@@ -743,8 +904,14 @@ export struct SettingsPanel {
     SettingToggleRow({
       iconRes: $r('app.media.settings_topic_preview'), iconColor: SettingsIconColors.topicPreview,
       label: '显示帖子预览图',
-      isOn: appStore.settings.showTopicPreview,
+      isOn: this.showTopicPreview,
+      subtitle: this.topicPreviewHint(),
+      isEnabled: this.canShowTopicPreview(),
       onChange: (v: boolean) => {
+        if (!this.canShowTopicPreview()) {
+          return
+        }
+        this.showTopicPreview = v
         appStore.settingsStore.setShowTopicPreview(v)
       }
     })
@@ -824,11 +991,17 @@ export struct SettingsPanel {
     SettingGroupDivider()
     SettingToggleRow({
       iconRes: $r('app.media.settings_smart_grip'), iconColor: SettingsIconColors.smartGrip,
-      label: '功能键靠左', isOn: appStore.settings.manualLeft,
-      onChange: (left: boolean): void => appStore.settingsStore.setManualLeft(left)
+      label: '功能键靠左', isOn: this.manualLeft,
+      subtitle: this.manualLeftHint(),
+      isEnabled: this.canManualGripSide(),
+      onChange: (left: boolean): void => {
+        if (!this.canManualGripSide()) {
+          return
+        }
+        this.manualLeft = left
+        appStore.settingsStore.setManualLeft(left)
+      }
     })
-      .enabled(!this.gripEnabled)
-      .opacity(this.gripEnabled ? 0.4 : 1)
 
     SettingGroupDivider()
 

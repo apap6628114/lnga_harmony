@@ -13,6 +13,10 @@ import { UIMaterialManager } from '../managers/UIMaterialManager'
  * - {@link SettingToggleRow}：开关行，尾部为 Toggle
  * - {@link SettingPickerRow}：选择器行，尾部为当前值（灰色文字）+ 箭头
  *
+ * 三个组件都支持可选的 `subtitle`（说明当前值的适用范围或不可用原因）与
+ * `isEnabled`（当前条件下是否可用）：不可用行整体置灰、拦截点击，
+ * Toggle 自身也不可拨动；`subtitle` 为空时行高仍保持 44。
+ *
  * 行的视觉基线：高度 44、左右 padding 16、垂直居中；左侧图标容器 29x29 圆角 6，
  * 内含 17x17 白色图标，背景色由 iconColor 指定，与标签间距 12。
  *
@@ -35,6 +39,10 @@ export struct SettingRow {
   @Prop label: string
   /** 未读数徽章文案，为空时不渲染 */
   @Prop badge: string = ''
+  /** 行副标题（关系说明 / 不可用原因），为空时不渲染 */
+  @Prop subtitle: string = ''
+  /** 当前条件下该行是否可用；不可用时置灰并拦截点击 */
+  @Prop isEnabled: boolean = true
   /** 点击行时触发的回调 */
   onAction: () => void = () => {}
 
@@ -45,7 +53,18 @@ export struct SettingRow {
       }
       .width(29).height(29).borderRadius(6).backgroundColor(this.iconColor).margin({ right: 12 })
 
-      Text(this.label).fontSize(17).layoutWeight(1)
+      Column() {
+        Text(this.label).fontSize(17)
+
+        if (this.subtitle.length > 0) {
+          Text(this.subtitle)
+            .fontSize(12)
+            .fontColor(AppColors.textSecondary)
+            .margin({ top: 2 })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
 
       if (this.badge) {
         Text(this.badge)
@@ -60,8 +79,20 @@ export struct SettingRow {
 
       Text('>').fontSize(16).fontColor(AppColors.chevron)
     }
-    .width('100%').height(44).padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Center)
-    .onClick(this.onAction)
+    .width('100%').constraintSize({ minHeight: 44 })
+    .padding({
+      left: 16, right: 16,
+      top: this.subtitle.length > 0 ? 8 : 0,
+      bottom: this.subtitle.length > 0 ? 8 : 0
+    })
+    .alignItems(VerticalAlign.Center)
+    .opacity(this.isEnabled ? 1 : 0.4)
+    .enabled(this.isEnabled)
+    .onClick(() => {
+      if (this.isEnabled) {
+        this.onAction()
+      }
+    })
   }
 }
 
@@ -81,6 +112,10 @@ export struct SettingToggleRow {
   @Prop label: string
   /** 开关当前是否开启 */
   @Prop isOn: boolean
+  /** 行副标题（关系说明 / 不可用原因），为空时不渲染 */
+  @Prop subtitle: string = ''
+  /** 当前条件下该行是否可用；不可用时置灰且 Toggle 不可拨动 */
+  @Prop isEnabled: boolean = true
   /** 开关状态变化时触发的回调，入参为新的开关状态 */
   onChange: (isOn: boolean) => void = () => {}
 
@@ -91,13 +126,33 @@ export struct SettingToggleRow {
       }
       .width(29).height(29).borderRadius(6).backgroundColor(this.iconColor).margin({ right: 12 })
 
-      Text(this.label).fontSize(17).layoutWeight(1)
+      Column() {
+        Text(this.label).fontSize(17)
+
+        if (this.subtitle.length > 0) {
+          Text(this.subtitle)
+            .fontSize(12)
+            .fontColor(AppColors.textSecondary)
+            .margin({ top: 2 })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
 
       Toggle({ type: ToggleType.Switch, isOn: this.isOn })
+        .enabled(this.isEnabled)
         .onChange(this.onChange)
         .systemMaterial(UIMaterialManager.controlMaterial)
     }
-    .width('100%').height(44).padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Center)
+    .width('100%').constraintSize({ minHeight: 44 })
+    .padding({
+      left: 16, right: 16,
+      top: this.subtitle.length > 0 ? 8 : 0,
+      bottom: this.subtitle.length > 0 ? 8 : 0
+    })
+    .alignItems(VerticalAlign.Center)
+    .opacity(this.isEnabled ? 1 : 0.4)
+    .enabled(this.isEnabled)
   }
 }
 
@@ -117,6 +172,10 @@ export struct SettingPickerRow {
   @Prop label: string
   /** 当前值文案，显示在箭头左侧 */
   @Prop badgeText: string
+  /** 行副标题（关系说明 / 不可用原因），为空时不渲染 */
+  @Prop subtitle: string = ''
+  /** 当前条件下该行是否可用；不可用时置灰并拦截点击 */
+  @Prop isEnabled: boolean = true
   /** 点击行时触发的回调 */
   onAction: () => void = () => {}
 
@@ -127,13 +186,36 @@ export struct SettingPickerRow {
       }
       .width(29).height(29).borderRadius(6).backgroundColor(this.iconColor).margin({ right: 12 })
 
-      Text(this.label).fontSize(17).layoutWeight(1)
+      Column() {
+        Text(this.label).fontSize(17)
+
+        if (this.subtitle.length > 0) {
+          Text(this.subtitle)
+            .fontSize(12)
+            .fontColor(AppColors.textSecondary)
+            .margin({ top: 2 })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
 
       Text(this.badgeText).fontSize(15).fontColor(AppColors.textSecondary).margin({ right: 8 })
 
       Text('>').fontSize(16).fontColor(AppColors.chevron)
     }
-    .width('100%').height(44).padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Center)
-    .onClick(this.onAction)
+    .width('100%').constraintSize({ minHeight: 44 })
+    .padding({
+      left: 16, right: 16,
+      top: this.subtitle.length > 0 ? 8 : 0,
+      bottom: this.subtitle.length > 0 ? 8 : 0
+    })
+    .alignItems(VerticalAlign.Center)
+    .opacity(this.isEnabled ? 1 : 0.4)
+    .enabled(this.isEnabled)
+    .onClick(() => {
+      if (this.isEnabled) {
+        this.onAction()
+      }
+    })
   }
 }
