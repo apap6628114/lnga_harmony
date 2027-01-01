@@ -180,6 +180,8 @@ export struct CommunityPanel {
    * 单列（sm）加载中 / 无板块兜底态的消息入口：固定在窗口右上角，与两栏右侧内容区
    * （RightFavContent / RightCategoryContent）头部铃铛的落点一致（right 12 / top
    * statusBarHeight + 4），保证 sm 任一状态下恰好一个可见入口。
+   * sm 断点没有侧栏；md/lg 的唯一入口是 {@link SidebarNotificationHeader}，主题列表
+   * 在 md/lg 不再重复渲染通知铃铛。
    */
   @Builder
   NotificationCorner() {
@@ -278,6 +280,9 @@ export struct CommunityPanel {
    * 多列（md/lg）侧边栏顶部的固定消息入口：始终位于列表上方，不随收藏/分类分区切换、
    * 也不随加载中/空态显隐。放在 CommunityPanel 内，SidebarComponent 的搜索/AI 行与
    * 底部功能区保持原样。
+   *
+   * 这是 md/lg 下整个首页唯一的通知入口：MainPage 在这些断点始终显示侧边栏，而
+   * TopicListPanel 在 md/lg 不再渲染自己的通知铃铛（仅 sm 无侧栏时保留版块入口）。
    */
   @Builder
   SidebarNotificationHeader() {

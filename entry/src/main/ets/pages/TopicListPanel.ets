@@ -62,6 +62,14 @@ import {
   isTopicRead,
   topicUpdateDelta
 } from '../common/utils/TopicReadPolicy'
+import {
+  TOPIC_LIST_PAGE_SIZE,
+  TopicPassiveLoadTicket,
+  TopicPassiveRefreshCoordinator,
+  TopicPreserveMergeResult,
+  alignPreservedCurrentPage,
+  mergePreservedTopicWindow
+} from '../common/utils/TopicListPreserveMerge'
 
 const logger = new Logger(DOMAIN_UI, 'TopicListPanel')
 
@@ -88,9 +96,6 @@ const HOT_RANGE_ANCHOR_HEIGHT: number = 28
  * 因此这里从原来的 0.45 提到 0.6——屏蔽态图标仍可辨认，同时不与未屏蔽行抢注意力。
  */
 const SUB_BOARD_BLOCKED_ICON_OPACITY: number = 0.6
-
-/** 主题列表分页大小（服务端每页 20 条；热门模式按同一大小切片与分页）。 */
-const TOPIC_PAGE_SIZE: number = 20
 
 /** 子版块筛选行在基准列表字号（15）下的最小行高（vp）；随列表字号线性缩放。 */
 const SUB_BOARD_ROW_BASE_HEIGHT: number = 58
@@ -338,8 +343,14 @@ export struct TopicListPanel {
   /** 主题收藏关系版本号。 */
   @StorageProp('favoriteTopicVersion') @Watch('onFavoriteTopicVersionChange')
   favoriteTopicVersion: number = 0
-  /** 当前收藏夹已经处理的服务端 mutation 版本。 */
-  private handledFavoriteMutationVersion: number = 0
+  /**
+   * 被动保留刷新的版本/加载生命周期协调器。
+   *
+   * 收藏 mutation 版本不再在「观察时」提前标记为已处理：只有 Page1 加载真正完成且未被新代际
+   * 顶掉时才结算；被用户翻页 / 主动刷新打断时保留 pending，待当前加载生命周期结束后自动重试
+   * （见 TopicListPreserveMerge 文件头与 {@link TopicPassiveRefreshCoordinator}）。
+   */
+  private passiveRefresh: TopicPassiveRefreshCoordinator = new TopicPassiveRefreshCoordinator()
 
   private scroller: Scroller = new Scroller()
 
@@ -438,8 +449,9 @@ export struct TopicListPanel {
     this.scope.begin()
     this.resetListGestureState()
     this.showSort = !this.authorid && !this.favor
+    this.passiveRefresh.reset(this.favor.length > 0
+      ? appStore.favoriteStore.getFolderMutationVersion(this.favor) : 0)
     if (this.favor.length > 0) {
-      this.handledFavoriteMutationVersion = appStore.favoriteStore.getFolderMutationVersion(this.favor)
       appStore.favoriteStore.ensureFolders()
     }
     this.loadTopics(1)
@@ -461,6 +473,8 @@ export struct TopicListPanel {
     this.pidLocateGeneration = -1
     // 排序模式缓存随面板生命周期释放（板块数据可能已变化）
     this.modeStates.clear()
+    // 清空待处理被动刷新并使在途加载凭证失效，避免面板销毁后重试
+    this.passiveRefresh.reset(0)
   }
 
   private onBoardChanged(): void {
@@ -477,6 +491,9 @@ export struct TopicListPanel {
     this.sortSelected = [0]
     this.showHotRangeMenu = false
     this.modeStates.clear()
+    // 新板块/收藏夹的数据源重建：重置被动刷新调度，基线取当前收藏夹版本
+    this.passiveRefresh.reset(this.favor.length > 0
+      ? appStore.favoriteStore.getFolderMutationVersion(this.favor) : 0)
     this.showSubBoardFilterPanel = false
     this.subBoards = []
     this.updatingSubBoardFilterId = ''
@@ -490,17 +507,51 @@ export struct TopicListPanel {
    * 属**被动刷新**（用户没按刷新，可能是别的入口改了收藏关系）：不显式回顶，避免把正在阅读的
    * 长列表拽回顶部（`scrollToTop = false`）。刷新在后台进行：不占用全屏 isLoading、不显示
    * 刷新忙碌提示，也不阻塞加载更多/下拉；成功时合并最新首屏与已加载后续页而非缩成第 1 页。
+   *
+   * 版本号只登记为待处理（pending），不在发起请求时提前标记已处理：若后台请求被用户翻页 /
+   * 主动刷新推进代际而丢弃，当前加载生命周期结束后会按 pending 版本自动重跑；只有 Page1 加载
+   * 真正完成（未被新代际取代）时才结算该版本，失败也会结算以杜绝无限自动重试。
    */
   private onFavoriteTopicVersionChange(): void {
     if (this.favor.length === 0) {
       return
     }
     const mutationVersion: number = appStore.favoriteStore.getFolderMutationVersion(this.favor)
-    if (mutationVersion <= this.handledFavoriteMutationVersion) {
+    if (!this.passiveRefresh.observe(mutationVersion)) {
       return
     }
-    this.handledFavoriteMutationVersion = mutationVersion
+    this.pumpPendingFavoriteRefresh()
+  }
+
+  /**
+   * 在当前没有列表加载在途时启动一次后台被动保留刷新；否则等待当前加载生命周期结束后由
+   * {@link finishLoadLifecycle} 重试。
+   */
+  private pumpPendingFavoriteRefresh(): void {
+    if (!this.scope.isAlive()) {
+      return
+    }
+    if (this.favor.length === 0) {
+      this.passiveRefresh.reset(0)
+      return
+    }
+    if (this.passiveRefresh.nextPassiveVersion() <= 0) {
+      return
+    }
     this.loadTopics(1, false, true)
+  }
+
+  /**
+   * 收尾一次列表加载生命周期：把凭证交还被动刷新协调器，并在需要时重跑后台保留刷新。
+   *
+   * @param ticket - 本次加载凭证
+   * @param settled - 是否为未被新代际取代的 Page1 完成（成功或最终失败均算完成）
+   */
+  private finishLoadLifecycle(ticket: TopicPassiveLoadTicket, settled: boolean): void {
+    const shouldRetry: boolean = this.passiveRefresh.completeLoad(ticket, settled)
+    if (shouldRetry) {
+      this.pumpPendingFavoriteRefresh()
+    }
   }
 
   /**
@@ -516,6 +567,11 @@ export struct TopicListPanel {
       return
     }
     this.mgr.threads = filtered
+    // 本地立即移出会缩短已加载窗口：同步把当前页回退到仍完整覆盖的服务端页边界，
+    // 否则下一次翻页会按旧页号跳过被挤到前一页尾部的主题（被动刷新到达后还会再次对齐）。
+    const alignedPage: number = alignPreservedCurrentPage(filtered.length, this.mgr.totalPages)
+    this.mgr.currentPage = alignedPage
+    this.mgr.hasMore = alignedPage < this.mgr.totalPages
     this.threadsDataSource.replaceAll(filtered)
     // 同步模式缓存，避免切走再切回时已删除主题“复活”
     this.saveCurrentModeState()
@@ -531,6 +587,19 @@ export struct TopicListPanel {
   private canManageCurrentBoard(): boolean {
     return canManageCurrentBoard(this.boardFid, this.isFavorites, this.favor,
       this.authorid, this.searchKey, this.author, this.searchpost)
+  }
+
+  /**
+   * 判断标题栏是否应渲染通知铃铛入口。
+   *
+   * md/lg 断点下 MainPage 侧栏始终可见，CommunityPanel 的侧栏顶部已经固定渲染唯一通知入口；
+   * 主题列表若再按 canManageCurrentBoard() 显示一颗会重复。sm 断点没有侧栏，保持原逻辑：
+   * 可管理普通版块时在标题栏显示通知入口。
+   *
+   * @returns 是否显示通知铃铛
+   */
+  private showListNotificationEntry(): boolean {
+    return this.currentBreakpoint === 'sm' && this.canManageCurrentBoard()
   }
 
   /**
@@ -807,7 +876,7 @@ export struct TopicListPanel {
   private loadMoreTwentyFourTopics(page: number): void {
     this.isLoadingMore = true
 
-    const end: number = page * TOPIC_PAGE_SIZE
+    const end: number = page * TOPIC_LIST_PAGE_SIZE
     const count: number = end > this.twentyFourCache.length ? this.twentyFourCache.length : end
 
     const existingTids: Set<number> = new Set()
@@ -849,51 +918,28 @@ export struct TopicListPanel {
   }
 
   /**
-   * 合并「被动保留式刷新」返回的最新第一页与已加载的后续页。
+   * 收集当前已加载窗口中本地已明确移出收藏夹的主题 ID。
    *
-   * 策略（优先不打断阅读）：
-   * - 首屏整体采用服务端最新第一页（顺序与内容取最新）；
-   * - 旧窗口中所有未出现在最新第一页里的已加载条目按原顺序保留（包括旧第一页被新主题
-   *   挤到后续页的条目），剔除与最新第一页重复的 tid，避免出现已加载项断档；
-   * - 被动刷新由本地单条收藏关系变更触发：本地已确认移出当前收藏夹的旧条目不再保留
-   *   （无论它在旧窗口第几页），避免取消收藏后仍残留在后续页；
-   * - 合并后的首屏是服务端最新第一页，后续项顺序沿用旧窗口顺序；条目数只随真实新增 /
-   *   移出变化，不会把已加载多页窗口缩成第 1 页，因此列表滚动位置不会被夹坏。
+   * 合并策略见 {@link mergePreservedTopicWindow}：只剔除本地明确知道已不存在的收藏关系，
+   * 状态未知时保留旧条目（保守不丢数据）。
    *
-   * @param firstPage - 服务端最新第一页
-   * @param existing - 当前已加载的多页窗口（旧列表）
+   * @param existing - 当前已加载窗口
    * @param favoriteFolderId - 当前收藏夹 ID（非收藏夹列表为空串）
-   * @returns 合并后的列表（按 tid 去重）
+   * @returns 应剔除的主题 ID 列表
    */
-  private mergePreservedFirstPage(firstPage: object[], existing: object[],
-    favoriteFolderId: string): object[] {
-    const merged: object[] = []
-    const seen: Set<string> = new Set()
-    for (let i = 0; i < firstPage.length; i++) {
-      const item: object = firstPage[i]
-      const tid: string = this.topicIdOf(item)
-      if (tid.length > 0) {
-        if (seen.has(tid)) continue
-        seen.add(tid)
-      }
-      merged.push(item)
+  private collectRemovedFavoriteTopicIds(existing: object[], favoriteFolderId: string): string[] {
+    const removed: string[] = []
+    if (favoriteFolderId.length === 0) {
+      return removed
     }
     for (let i = 0; i < existing.length; i++) {
-      const item: object = existing[i]
-      const tid: string = this.topicIdOf(item)
-      if (tid.length > 0) {
-        if (seen.has(tid)) continue
-        // 仅在本地明确知道该收藏关系已不存在时剔除；状态未知时保留旧条目（保守不丢数据）。
-        if (favoriteFolderId.length > 0 &&
-          appStore.favoriteStore.getTopicFolderState(tid, favoriteFolderId) ===
-            FavoriteMembershipState.NOT_FAVORED) {
-          continue
-        }
-        seen.add(tid)
+      const tid: string = this.topicIdOf(existing[i])
+      if (tid.length > 0 && appStore.favoriteStore.getTopicFolderState(tid, favoriteFolderId) ===
+        FavoriteMembershipState.NOT_FAVORED) {
+        removed.push(tid)
       }
-      merged.push(item)
     }
-    return merged
+    return removed
   }
 
   /**
@@ -911,6 +957,8 @@ export struct TopicListPanel {
     const keepingList = preserve && page === 1 && this.mgr.threads.length > 0
     /** 后台保留式刷新（被动触发）：与全屏 isLoading 分离，不显示忙碌提示、不阻塞翻页/下拉。 */
     const backgroundPreserve = keepingList && !scrollToTop
+    /** 本次加载的被动刷新调度凭证：所有加载都登记在途，结束统一收尾（含被顶掉的过期加载）。 */
+    const passiveTicket: TopicPassiveLoadTicket = this.passiveRefresh.beginLoad(page)
     const gen: number = this.mgr.nextGeneration()
     this.mgr.prefetchInProgress = false
     const authScope: AuthScope = AuthScope.capture(appStore.auth, 0)
@@ -942,6 +990,7 @@ export struct TopicListPanel {
       this.isLoadingMore = true
       if (this.sortMode === 'hot') {
         this.loadMoreTwentyFourTopics(page)
+        this.finishLoadLifecycle(passiveTicket, false)
         return
       }
     }
@@ -958,21 +1007,25 @@ export struct TopicListPanel {
         if (page === 1) {
           // 热门接口一次返回整个时间窗，首屏与普通模式共用成功提交和失败保留逻辑。
           const hot = this.sortMode === 'hot'
-          const firstPage = hot ? list.slice(0, TOPIC_PAGE_SIZE) : list
+          const firstPage = hot ? list.slice(0, TOPIC_LIST_PAGE_SIZE) : list
           if (hot) this.twentyFourCache = list
           this.subBoards = !hot && this.canManageCurrentBoard() ? result.data.subBoardList : []
-          const totalPages: number = hot ? Math.ceil(list.length / TOPIC_PAGE_SIZE) : result.data.pagination.totalPages
+          const totalPages: number = hot ? Math.ceil(list.length / TOPIC_LIST_PAGE_SIZE) : result.data.pagination.totalPages
           if (backgroundPreserve) {
             // 被动保留式刷新：不清空列表、不缩窗口。首屏取服务端最新第一页，后续已加载项按
-            // tid 去重保留；totalPages=1 时说明服务端已无后续页，只保留最新首屏。
-            const merged: object[] = totalPages <= 1
-              ? firstPage : this.mergePreservedFirstPage(firstPage, this.mgr.threads, favoriteFolderId)
-            const previousPage: number = this.mgr.currentPage
-            const cappedPage: number = totalPages > 0 ? Math.min(previousPage, totalPages) : previousPage
-            this.mgr.threads = merged
-            this.mgr.currentPage = Math.max(1, cappedPage)
-            this.mgr.totalPages = totalPages
-            this.mgr.hasMore = this.mgr.currentPage < totalPages
+            // tid 去重保留；合并后按实际覆盖的完整服务端页数重新对齐 currentPage，避免取消 /
+            // 新增收藏改变窗口长度后，下一次翻页仍按旧页号偏移而跳帖（totalPages<=1 时只保留
+            // 去重后的最新首屏）。
+            const removedTopicIds: string[] = this.collectRemovedFavoriteTopicIds(
+              this.mgr.threads, favoriteFolderId)
+            const merged: TopicPreserveMergeResult = mergePreservedTopicWindow(
+              firstPage, this.mgr.threads, removedTopicIds, totalPages, TOPIC_LIST_PAGE_SIZE)
+            this.mgr.threads = merged.threads
+            this.mgr.currentPage = merged.currentPage
+            this.mgr.totalPages = merged.totalPages
+            this.mgr.hasMore = merged.hasMore
+            // 预取缓存已在本次刷新开始时清空：解除冷却，让预取链按对齐后的页号重建。
+            this.lastPrefetchTime = 0
           } else {
             this.mgr.replaceWith(firstPage, page, totalPages)
           }
@@ -1011,6 +1064,11 @@ export struct TopicListPanel {
         this.busyEdge = 0
         this.isLoadingMore = false
       }
+      // 只有未被新代际顶掉、仍属当前收藏夹与身份的 Page1 加载，才算真正完成并结算 pending
+      // 版本；被用户翻页 / 主动刷新打断的旧响应不结算，由协调器在当前加载结束后触发重试。
+      const settled: boolean = page === 1 && gen === this.mgr.getGeneration() &&
+        this.favor === favoriteFolderId && authScope.isCurrent(appStore.auth, 0)
+      this.finishLoadLifecycle(passiveTicket, settled)
     }
   }
 
@@ -1195,7 +1253,8 @@ export struct TopicListPanel {
    */
   private tryLoadNext(): void {
     // busyEdge > 0 表示用户主动保留式刷新正在进行（此时 isLoading 不再置位），同样不应并发翻页。
-    // 被动后台保留式刷新 busyEdge 保持 0，因此不会被此守卫阻塞。
+    // 被动后台保留式刷新 busyEdge 保持 0，因此不会被此守卫阻塞；它被本次翻页顶掉后会在本页
+    // 加载生命周期结束时按 pending 版本自动重跑（见 loadTopics / TopicPreserveMerge）。
     if (this.isLoading || this.isLoadingMore || this.busyEdge > 0 ||
       this.mgr.currentPage >= this.mgr.totalPages) return
     const nextPage: number = this.mgr.currentPage + 1
@@ -1481,7 +1540,9 @@ export struct TopicListPanel {
         title: this.boardName,
         scrollEffectProgress: this.titleScrollEffectProgress,
         showBack: this.showBack,
-        showNotifications: this.canManageCurrentBoard(),
+        // md/lg 的首页侧栏（CommunityPanel）已固定显示唯一通知铃铛，主题列表不再重复渲染；
+        // sm 无侧栏时保留版块可管理入口（见 showListNotificationEntry）。
+        showNotifications: this.showListNotificationEntry(),
         secondaryRightIcon: this.canManageCurrentBoard() ? $r('app.media.icon_more') : '',
         // 菜单挂在**第二颗**按钮（更多）上，并由 PanelNavBar 内部渲染：折叠屏多列路由下，只有以
         // 那颗真实按钮为锚点，菜单才不会被算到窗口左侧。两参 bindMenu 下开合由系统持有，本组件

@@ -57,6 +57,7 @@ import threadTreeLocalMergeUnitTest from './ThreadTreeLocalMergeUnit.test';
 import savedThreadTreeUnitTest from './SavedThreadTreeUnit.test';
 import settingsDependencyPolicyUnitTest from './SettingsDependencyPolicyUnit.test';
 import settingsStorageSyncUnitTest from './SettingsStorageSyncUnit.test';
+import topicListPreserveUnitTest from './TopicListPreserveUnit.test';
 import voteSyncUnitTest from './VoteSyncUnit.test';
 
 /**
@@ -122,5 +123,6 @@ export default function testsuite(): void {
   savedThreadTreeUnitTest();
   settingsDependencyPolicyUnitTest();
   settingsStorageSyncUnitTest();
+  topicListPreserveUnitTest();
   voteSyncUnitTest();
 }
