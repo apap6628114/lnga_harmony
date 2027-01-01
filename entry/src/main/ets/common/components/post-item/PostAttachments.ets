@@ -1,4 +1,4 @@
-import { AppColors, ImageLoadStrategy } from '../../constants/Constants'
+import { ImageLoadStrategy } from '../../constants/Constants'
 import { PostInfo, PostAttachInfo } from '../../../model/PostInfo'
 import { AudioPlayer } from '../../media/AudioPlayer'
 import { MutedVideo } from '../../media/MutedVideo'
@@ -8,6 +8,7 @@ import { shouldUsePassive } from '../../utils/NetworkUtil'
 import { parsePreviewSize } from '../../utils/TopicPreviewUtils'
 import { isAnimatedGifMediaUrl } from '../../../parser/_shared/AttachUrl'
 import { PageScope } from '../../concurrency/PageScope'
+import { PostMaterialTokens } from './PostMaterialTokens'
 
 /** 视频附件扩展名集合 */
 const VIDEO_EXTS: string[] = ['mp4', 'webm', 'ogg', 'mov', '3gp']
@@ -26,6 +27,8 @@ const AUDIO_EXTS: string[] = ['mp3', 'wav', 'flac', 'aac', 'm4a']
 export struct PostAttachments {
   /** 所属帖子信息（@Prop 值拷贝），附件来自 post.attachs */
   @Prop post: PostInfo = new PostInfo()
+  /** 是否位于系统材质弹窗内容层。 */
+  @Prop materialSurface: boolean = false
   /** 图片加载策略，订阅 AppStorage，决定附件图片是否走被动占位 */
   @StorageProp('imageLoadStrategy') imageLoadStrategy: string = ImageLoadStrategy.ALWAYS
   /** 网络变化版本号，订阅 AppStorage，用于触发 shouldUsePassive 重算 */
@@ -58,9 +61,9 @@ export struct PostAttachments {
       Row() {
         Row() {
           if (!this.attachsExpanded) {
-            Image($r('app.media.icon_attachment')).width(13).height(13).fillColor(AppColors.textTertiary).margin({ right: 4 })
+            Image($r('app.media.icon_attachment')).width(13).height(13).fillColor(PostMaterialTokens.iconTertiary(this.materialSurface)).margin({ right: 4 })
           }
-          Text(this.attachsExpanded ? '收起附件' : `附件 (${this.post.attachs.length})`).fontSize(13).fontColor(AppColors.textTertiary)
+          Text(this.attachsExpanded ? '收起附件' : `附件 (${this.post.attachs.length})`).fontSize(13).fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
         }
           .onClick(() => {
             this.attachsExpanded = !this.attachsExpanded
@@ -115,16 +118,16 @@ export struct PostAttachments {
         Stack() {
           Image($r('app.media.icon_image'))
             .width(20).height(20)
-            .fillColor(AppColors.textTertiary)
+            .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
             .opacity(0.45)
         }
         .width(100).height(100).borderRadius(8)
-        .backgroundColor(AppColors.bgSecondary)
+        .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
         .margin({ right: 6, top: 6 })
         .onClick(() => { this.dispatchAttachClick(att.attachurl) })
       } else {
         Image(att.attachurl).width(100).height(100).borderRadius(8)
-          .objectFit(ImageFit.Cover).backgroundColor(AppColors.bgSecondary)
+          .objectFit(ImageFit.Cover).backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
           .margin({ right: 6, top: 6 }).onError(() => {})
           .onClick(() => { this.dispatchAttachClick(att.attachurl) })
       }

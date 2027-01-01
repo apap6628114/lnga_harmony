@@ -71,6 +71,7 @@ import {
 } from './bbcode/table-layout'
 import { appStore } from '../../store/AppStore'
 import { decodeAnonymousName } from '../../parser/AnonymousParser'
+import { PostMaterialTokens } from './post-item/PostMaterialTokens'
 
 /** 单个 BBCode 视图允许缓存的最大内联节点组数量。 */
 const MAX_INLINE_RUN_CACHE_SIZE: number = 4096
@@ -170,6 +171,8 @@ export struct BBCodeContentView {
   @StorageProp('blacklistVersion') @Watch('onBlacklistVersionChange') blacklistVersion: number = 0
   /** 是否隐藏加载失败的图片。 */
   hideFailedImages: boolean = false
+  /** 是否位于系统材质弹窗内容层：正文/引用的前景与中性底改用系统自适应资源。 */
+  @Prop materialSurface: boolean = false
   /** 图片点击回调。 */
   onImageClick: (urls: string[], index: number) => void = (_urls: string[], _index: number) => {}
   /** 链接点击回调。 */
@@ -979,7 +982,7 @@ export struct BBCodeContentView {
             }, (run: InlineRun) => run.key)
           }
           .fontSize(inlineFontSize(ctx, this.contentFontSize))
-          .fontColor(ctx.inQuote ? AppColors.textSecondary : AppColors.textPrimary)
+          .fontColor(ctx.inQuote ? PostMaterialTokens.textSecondary(this.materialSurface) : PostMaterialTokens.textPrimary(this.materialSurface))
           .fontStyle(ctx.inQuote ? FontStyle.Italic : FontStyle.Normal)
           .lineHeight(inlineGroupLineHeight(this.getInlineRuns(group.nodes, ctx), ctx, this.contentFontSize))
           .width('100%')
@@ -1020,7 +1023,7 @@ export struct BBCodeContentView {
       } else {
         Span(`[表情:${run.emotionCat}:${run.emotionCode}]`)
           .fontSize(fallbackFontSize(ctx, this.contentFontSize))
-          .fontColor(AppColors.textTertiary)
+          .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
       }
     } else if (run.kind === InlineRunKind.LINK) {
       // 匿名回复被引用时，引用头名字是 #anony_ 编码（与楼层作者同源），须解码为显示名
@@ -1043,7 +1046,7 @@ export struct BBCodeContentView {
         .fontWeight(run.style.bold ? FontWeight.Bold : FontWeight.Normal)
         .fontStyle(run.style.italic || ctx.inQuote ? FontStyle.Italic : FontStyle.Normal)
         .fontColor(run.style.color.length > 0 ? run.style.color :
-          (ctx.inQuote ? AppColors.textSecondary : AppColors.textPrimary))
+          (ctx.inQuote ? PostMaterialTokens.textSecondary(this.materialSurface) : PostMaterialTokens.textPrimary(this.materialSurface)))
         .fontFamily(run.style.fontFamily)
         .fontSize(inlineRunFontSize(run, ctx, this.contentFontSize))
         .baselineOffset(new LengthMetrics(inlineRunBaselineOffset(run, ctx, this.contentFontSize)))
@@ -1051,7 +1054,7 @@ export struct BBCodeContentView {
           type: run.style.strikethrough ? TextDecorationType.LineThrough :
             run.style.underline ? TextDecorationType.Underline : TextDecorationType.None,
           color: run.style.color.length > 0 ? run.style.color :
-            (ctx.inQuote ? AppColors.textSecondary : AppColors.textPrimary)
+            (ctx.inQuote ? PostMaterialTokens.textSecondary(this.materialSurface) : PostMaterialTokens.textPrimary(this.materialSurface))
         })
     }
   }
@@ -1105,8 +1108,8 @@ export struct BBCodeContentView {
         })
     } else if (node.type === BBNodeType.DICE) {
       Row() {
-        Image($r('app.media.icon_dice')).width(15).height(15).fillColor(AppColors.textPrimary).margin({ right: 4 })
-        Text('骰子').fontSize(15).fontColor(AppColors.textPrimary)
+        Image($r('app.media.icon_dice')).width(15).height(15).fillColor(PostMaterialTokens.textPrimary(this.materialSurface)).margin({ right: 4 })
+        Text('骰子').fontSize(15).fontColor(PostMaterialTokens.textPrimary(this.materialSurface))
           .copyOption(CopyOptions.None)
       }
     } else if (node.type === BBNodeType.WARN) {
@@ -1134,7 +1137,7 @@ export struct BBCodeContentView {
     Divider()
       .width('100%')
       .strokeWidth(1)
-      .color(AppColors.separator)
+      .color(PostMaterialTokens.divider(this.materialSurface))
       .margin({ top: 8, bottom: 8 })
   }
 
@@ -1151,7 +1154,7 @@ export struct BBCodeContentView {
       Divider()
         .width('100%')
         .strokeWidth(1)
-        .color(AppColors.separator)
+        .color(PostMaterialTokens.divider(this.materialSurface))
         .margin({ top: 6 })
     }
     .width('100%')
@@ -1269,7 +1272,7 @@ export struct BBCodeContentView {
         Stack() {
           Image($r('app.media.icon_image'))
             .width(18).height(18)
-            .fillColor(AppColors.textTertiary)
+            .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
             .opacity(0.45)
             /* 与实图分支同一项：被动式下**同样**不出现"有的图能识别、有的不能"的差异。
                占位本身只有 28×28（低于分析所需的最小 100×100），不会触发识别；
@@ -1278,17 +1281,17 @@ export struct BBCodeContentView {
         }
         .width(28).height(28)
         .borderRadius(6)
-        .backgroundColor(AppColors.bgSecondary)
+        .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
 
         Text(videoSrc.length > 0 ? '点击查看动态照片' : '点击查看图片')
-          .fontSize(13).fontColor(AppColors.textTertiary).margin({ left: 8 })
+          .fontSize(13).fontColor(PostMaterialTokens.textTertiary(this.materialSurface)).margin({ left: 8 })
           /* 占位提示不是正文：不参与跨节点选区。 */
           .copyOption(CopyOptions.None)
       }
       .padding({ left: 10, right: 10 })
       .height(40)
       .borderRadius(8)
-      .backgroundColor(AppColors.bgSecondary)
+      .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
       .margin({ top: 6, bottom: 4 })
       .onClick(() => {
         this.handleImageTap(src)
@@ -1300,7 +1303,7 @@ export struct BBCodeContentView {
           Column() {
             LoadingProgress()
               .width(24).height(24)
-              .color(AppColors.textTertiary)
+              .color(PostMaterialTokens.textTertiary(this.materialSurface))
           }
           .width('100%').height('100%')
           .justifyContent(FlexAlign.Center)
@@ -1420,7 +1423,7 @@ export struct BBCodeContentView {
         maxHeight: inQuote ? 200 : 10000,
         minHeight: 60,
       })
-      .backgroundColor(this.loadedImages.has(src) ? Color.Transparent : AppColors.bgSecondary)
+      .backgroundColor(this.loadedImages.has(src) ? Color.Transparent : PostMaterialTokens.surfaceSecondary(this.materialSurface))
       .borderRadius(inQuote ? 6 : 8)
       .margin({ top: 6, bottom: 4 })
     }
@@ -1440,7 +1443,7 @@ export struct BBCodeContentView {
         if (this.isQuoteBlacklisted(node)) {
           Text('该用户已被屏蔽')
             .fontSize(inlineFontSize(this.makeQuoteCtx(ctx), this.contentFontSize))
-            .fontColor(AppColors.textTertiary)
+            .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
             .lineHeight(inlineLineHeight(this.makeQuoteCtx(ctx), this.contentFontSize))
             .width('100%')
             .textAlign(TextAlign.Center)
@@ -1481,7 +1484,7 @@ export struct BBCodeContentView {
         }, (run: InlineRun) => run.key)
       }
       .fontSize(14)
-      .fontColor(AppColors.textSecondary)
+      .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
       .fontStyle(FontStyle.Italic)
       .lineHeight(20)
       /* 引用头同正文：可长按选字（复制来源信息）。 */
@@ -1666,7 +1669,7 @@ export struct BBCodeContentView {
           .copyOption(CopyOptions.None)
         Text(node.title)
           .fontSize(14)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .fontWeight(FontWeight.Medium)
           .layoutWeight(1)
           /* 折叠标题属于正文内容（白名单成员）：可跨节点选字。 */
@@ -1675,7 +1678,7 @@ export struct BBCodeContentView {
         if (!this.collapseKeys.has(node.title)) {
           Text('点击展开')
             .fontSize(11)
-            .fontColor(AppColors.textTertiary)
+            .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
             .margin({ right: 4 })
             /* 操作提示不是正文：不参与选区。 */
             .copyOption(CopyOptions.None)
@@ -1683,7 +1686,7 @@ export struct BBCodeContentView {
       }
       .width('100%')
       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-      .backgroundColor(AppColors.bgSecondary)
+      .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
       .borderRadius(8)
       .onClick(() => {
         /* 长按折叠标题选字后若系统仍派发点击，吞掉本次点击，别把刚建立的选区折叠掉。 */
@@ -1731,7 +1734,7 @@ export struct BBCodeContentView {
     Scroll() {
       Text(node.text)
         .fontSize(codeFontSize(ctx, this.contentFontSize))
-        .fontColor(AppColors.textPrimary)
+        .fontColor(PostMaterialTokens.textPrimary(this.materialSurface))
         .fontFamily('monospace')
         .lineHeight(codeLineHeight(ctx, this.contentFontSize))
         /* 代码块同样可长按选字（复制命令/参数是高频诉求）。 */
@@ -1743,7 +1746,7 @@ export struct BBCodeContentView {
     .padding(10)
     .margin({ top: 6, bottom: 4 })
     .borderRadius(8)
-    .backgroundColor(AppColors.bgSecondary)
+    .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
     .align(Alignment.TopStart)
     /* 代码块横向滚动：手动滚动清文本选区；选区拖到边缘触发的自动滚动保留选区，
        不能在这里无差别清文本选区。识图选区仍随滚动收掉（无会话时是空表判断）。 */
@@ -1769,7 +1772,7 @@ export struct BBCodeContentView {
           Row() {
             Text(this.listBullet(ctx.listDepth))
               .fontSize(inlineFontSize(ctx, this.contentFontSize))
-              .fontColor(ctx.inQuote ? AppColors.textSecondary : AppColors.textPrimary)
+              .fontColor(ctx.inQuote ? PostMaterialTokens.textSecondary(this.materialSurface) : PostMaterialTokens.textPrimary(this.materialSurface))
               .lineHeight(inlineLineHeight(ctx, this.contentFontSize))
               .width(16)
               .textAlign(TextAlign.Start)
@@ -1784,7 +1787,7 @@ export struct BBCodeContentView {
             } else {
               Text(child.text)
                 .fontSize(inlineFontSize(ctx, this.contentFontSize))
-                .fontColor(ctx.inQuote ? AppColors.textSecondary : AppColors.textPrimary)
+                .fontColor(ctx.inQuote ? PostMaterialTokens.textSecondary(this.materialSurface) : PostMaterialTokens.textPrimary(this.materialSurface))
                 .layoutWeight(1)
                 .lineHeight(inlineLineHeight(ctx, this.contentFontSize))
                 /* 列表项文字同正文：可长按选字（项目符号不参与）。 */
@@ -1846,7 +1849,7 @@ export struct BBCodeContentView {
       if (node.title.length > 0) {
         Text(node.title)
           .fontSize(14)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .fontWeight(FontWeight.Bold)
           .padding({ top: 4, bottom: 4 })
           /* 相册标题同正文：可长按选字。 */
@@ -1859,7 +1862,7 @@ export struct BBCodeContentView {
     .padding(10)
     .margin({ top: 6, bottom: 4 })
     .borderRadius(8)
-    .backgroundColor(AppColors.bgSecondary)
+    .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -1936,14 +1939,14 @@ export struct BBCodeContentView {
                 }
                 .padding(6)
                 .width(this.tableCellFixedWidth(cell))
-                .border({ width: this.tableCellBorderWidth(cell), color: AppColors.separator })
+                .border({ width: this.tableCellBorderWidth(cell), color: PostMaterialTokens.divider(this.materialSurface) })
                 .alignItems(HorizontalAlign.Start)
                 .justifyContent(this.tableCellVerticalAlign(cell))
               }, (cell: TableLayoutCell) => cell.key)
             }
           }, (row: TableLayoutRow) => row.key)
         }
-        .border({ width: 0.5, color: AppColors.separator })
+        .border({ width: 0.5, color: PostMaterialTokens.divider(this.materialSurface) })
         .borderRadius(4)
         .alignItems(HorizontalAlign.Start)
       }
@@ -1970,7 +1973,7 @@ export struct BBCodeContentView {
               }
               .padding(6)
               .layoutWeight(cell.columnSpan)
-              .border({ width: this.tableCellBorderWidth(cell), color: AppColors.separator })
+              .border({ width: this.tableCellBorderWidth(cell), color: PostMaterialTokens.divider(this.materialSurface) })
               .alignItems(HorizontalAlign.Start)
               .justifyContent(this.tableCellVerticalAlign(cell))
             }, (cell: TableLayoutCell) => cell.key)
@@ -1980,7 +1983,7 @@ export struct BBCodeContentView {
       }
       .width('100%')
       .margin({ top: 6, bottom: 4 })
-      .border({ width: 0.5, color: AppColors.separator })
+      .border({ width: 0.5, color: PostMaterialTokens.divider(this.materialSurface) })
       .borderRadius(4)
       .alignItems(HorizontalAlign.Start)
     }

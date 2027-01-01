@@ -19,6 +19,14 @@ export enum FloatingPage {
 export class FloatingLayerStoreClass {
   stack: string[] = []
 
+  /**
+   * 当前引用楼层弹窗层数（由 `QuoteDialogStack` 维护，全局单例）。
+   *
+   * > 0 时，页面上的编辑器半模态和资料卡气泡都属于「叠在带遮罩的引用弹窗之上」的
+   * 上层浮层，遮罩必须改用 `nestedScrim` 让位，避免两层 scrim 叠加。
+   */
+  quoteDialogDepth: number = 0
+
   imageViewerUrls: string[] = []
   imageViewerIndex: number = 0
 

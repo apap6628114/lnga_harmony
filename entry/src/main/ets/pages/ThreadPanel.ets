@@ -3,7 +3,7 @@ import { common, Context } from '@kit.AbilityKit'
 import { taskpool } from '@kit.ArkTS'
 
 import { appStore } from '../store/AppStore'
-import { QuotedFloorDialog, readQuotedFloor } from '../common/dialogs/QuotedFloorDialog'
+import { QuotedFloorDialog, readQuotedFloor, QuoteDialogStack, QuoteDialogPostSync } from '../common/dialogs/QuotedFloorDialog'
 import {
   AiAgentPreset,
   PRESET_ENTRY_THREAD
@@ -216,6 +216,8 @@ export struct ThreadPanel {
   private trackDialogController?: CustomDialogController
   /** 「递进树」一次性引导弹窗控制器（首次打开帖子时展示一次）。 */
   private treeGuideDialogController?: CustomDialogController
+  /** 引用楼层弹窗栈：首层使用页面遮罩，嵌套层逐层让位遮罩，离页/切帖统一关闭。 */
+  private quoteDialogStack: QuoteDialogStack = new QuoteDialogStack()
   /** 「递进树」一次性引导是否已判定过（同一页面实例只判定一次）。 */
   private treeGuideChecked: boolean = false
   /** 跟踪对话框选中的跟踪时长（天），由 ThreadTrackContent 回写。 */
@@ -460,6 +462,7 @@ export struct ThreadPanel {
     this.prependAnchorPid = -1
     this.prependAnchorOffset = 0
     this.prependAnchorScheduled = false
+    this.quoteDialogStack.closeAll()
     this.mgr.reset()
     this.saveDialogController = undefined
     this.trackDialogController = undefined
@@ -473,6 +476,7 @@ export struct ThreadPanel {
     }
     /* 同一页面实例切到另一帖子前，收掉旧帖的文本选区与识图选区。 */
     dismissContentSelections()
+    this.quoteDialogStack.closeAll()
     // 切换帖子前补记旧帖的最终阅读位置（此时 mgr.posts 仍是旧帖数据）
     this.recordReadingProgress()
     clearTimeout(this.progressRecordTimer)
@@ -1747,6 +1751,10 @@ export struct ThreadPanel {
         optimisticPost.content = text.replace(/\n/g, '<br/>')
         this.postsDataSource.updateAt(optimisticIndex, optimisticPost)
       }
+      // 引用弹窗保留在编辑器下方：把同一楼层的更新正文同步给仍打开的弹窗。
+      targetPost.uiRev++
+      targetPost.content = text.replace(/\n/g, '<br/>')
+      this.quoteDialogStack.syncPost(targetPost)
     }
     // 静默刷新失败仅记录，不阻断编辑器关闭
     this.silentRefreshAfterPost(replyManager.type, editPid)
@@ -2200,7 +2208,7 @@ export struct ThreadPanel {
     this.aiTaskDialogController = new CustomDialogController({
       backgroundColor: Color.Transparent,
       systemMaterial: UIMaterialManager.dialogMaterial,
-      maskColor: UIMaterialManager.scrim,
+      maskColor: this.quoteDialogStack.maskColor(),
       builder: CustomContentDialog({
         primaryTitle: '选择 AI 任务',
         contentBuilder: (): void => { this.aiTaskContent() },
@@ -2220,6 +2228,8 @@ export struct ThreadPanel {
    */
   private launchAiTask(preset: AiAgentPreset | null, p: PostInfo, title: string): void {
     TtsPlayer.stop()
+    // AI 对话是独立页面，真正离开当前帖：关闭引用弹窗栈。
+    this.quoteDialogStack.closeAll()
     const presetId: string = preset !== null ? preset.id : ''
     /*
      * 首条消息只负责「定位数据 + 交给任务」，输出结构完全由任务的系统提示词决定。
@@ -2379,29 +2389,38 @@ export struct ThreadPanel {
   private openQuotedFloor(pid: number, page: number): void {
     const tid = this.threadTid
     const known = this.mgr.posts
+    const layerId: number = this.quoteDialogStack.allocateId()
+    const postSync: QuoteDialogPostSync = new QuoteDialogPostSync()
     const controller: CustomDialogController = new CustomDialogController({
       builder: QuotedFloorDialog({
         load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, this.isSavedSource()),
-        renderPost: (post: PostInfo): void => { this.postItem(post) }
+        renderPost: (post: PostInfo): void => { this.postItem(post, true) },
+        postSync: postSync
       }),
       alignment: DialogAlignment.Center,
       autoCancel: true,
       width: '90%',
       cornerRadius: 24,
       backgroundColor: Color.Transparent,
-      maskColor: UIMaterialManager.scrim,
-      systemMaterial: UIMaterialManager.dialogMaterial
+      maskColor: this.quoteDialogStack.maskColor(),
+      systemMaterial: UIMaterialManager.dialogMaterial,
+      cancel: (): void => { this.quoteDialogStack.remove(layerId) }
     })
+    this.quoteDialogStack.register(layerId, controller, postSync)
     controller.open()
   }
 
-  private handleLinkClick(href: string): void {
+  private handleLinkClick(href: string, fromQuoteDialog: boolean = false): void {
     const link: InAppThreadLink | null = parseInAppThreadLink(href)
     // 仅指定页码的同帖链接走正常导航，避免把空 pid 当成主楼。
     if (appStore.settings.quoteDialogEnabled && link !== null && link.tid === this.threadTid &&
       (/^\d+$/.test(link.pid) || (link.pid === '' && link.page === ''))) {
       this.openQuotedFloor(Number(link.pid), Math.max(1, Number(link.page) || 1))
       return
+    }
+    // 非嵌套引用的导航/外链会离开当前阅读上下文；先关引用弹窗栈，避免其留在新页面上。
+    if (fromQuoteDialog) {
+      this.quoteDialogStack.closeAll()
     }
     if (link !== null && link.tid === this.threadTid && link.pid.length > 0 && this.listMounted &&
       !this.listNavigationPending && !this.prependAnchorPending) {
@@ -2439,11 +2458,13 @@ export struct ThreadPanel {
    * 这与提取前的内联写法完全一致，不是本处引入的（见 backlog A5）。
    *
    * @param post - 楼层
+   * @param materialSurface - 是否位于系统材质弹窗内容层（由引用弹窗传入）
    */
   @Builder
-  postItem(post: PostInfo) {
+  postItem(post: PostInfo, materialSurface: boolean = false) {
     PostItem({
       post: post,
+      materialSurface: materialSurface,
       isVotedUp: this.votedUpPids.has(String(post.pid)),
       isVotedDown: this.votedDownPids.has(String(post.pid)),
       holdingHand: this.holdingStatus,
@@ -2451,10 +2472,10 @@ export struct ThreadPanel {
         this.openImageViewer(urls, index)
       },
       onLinkClick: (href: string): void => {
-        this.handleLinkClick(href)
+        this.handleLinkClick(href, materialSurface)
       },
       onVideoClick: (url: string): void => {
-        this.handleLinkClick(url)
+        this.handleLinkClick(url, materialSurface)
       },
       onProfileClick: (uid: string, screenX: number, screenY: number): void => {
         this.showProfileCard(uid, screenX, screenY)

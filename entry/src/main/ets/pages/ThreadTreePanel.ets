@@ -2,7 +2,7 @@ import { CustomContentDialog, LengthMetrics } from '@kit.ArkUI'
 import { common, Context } from '@kit.AbilityKit'
 
 import { appStore } from '../store/AppStore'
-import { QuotedFloorDialog, readQuotedFloor } from '../common/dialogs/QuotedFloorDialog'
+import { QuotedFloorDialog, readQuotedFloor, QuoteDialogStack, QuoteDialogPostSync } from '../common/dialogs/QuotedFloorDialog'
 import { AiAgentPreset, PRESET_ENTRY_THREAD } from '../model/AiAgentPreset'
 import { routerStore, Screen } from '../store/RouterStore'
 import { votePost } from '../service/api/FavoriteApi'
@@ -384,6 +384,8 @@ export struct ThreadTreePanel {
   private hasThreadAuthorKey: boolean = false
   /** AI 任务选择弹窗控制器。 */
   private aiTaskDialogController?: CustomDialogController
+  /** 引用楼层弹窗栈：首层使用页面遮罩，嵌套层逐层让位遮罩，离页/切帖统一关闭。 */
+  private quoteDialogStack: QuoteDialogStack = new QuoteDialogStack()
   /** 待处理 AI 任务的楼层。 */
   private aiTaskPost: PostInfo | null = null
   /** 保存帖子弹窗控制器。 */
@@ -499,6 +501,7 @@ export struct ThreadTreePanel {
     /* 离页时先收掉所有正文选区（文本选区可能属于任意楼层，且 API 26 默认不随外部触摸清除）；
        此时子组件仍在树上，控制器可安全清选区。 */
     dismissContentSelections()
+    this.quoteDialogStack.closeAll()
     // 先补记最终阅读位置（此时树模型与滚动状态仍有效），再清理资源
     this.recordTreeProgress()
     clearTimeout(this.progressRecordTimer)
@@ -535,6 +538,7 @@ export struct ThreadTreePanel {
     }
     /* 同一页面实例切到另一帖子前，收掉旧帖的文本选区与识图选区。 */
     dismissContentSelections()
+    this.quoteDialogStack.closeAll()
     // 切换前补记旧帖的最终阅读位置（此时 treeModel/allPosts 仍是旧帖数据）
     this.recordTreeProgress()
     clearTimeout(this.progressRecordTimer)
@@ -2377,6 +2381,12 @@ export struct ThreadTreePanel {
       throw new Error(result.error || '编辑失败')
     }
     const target: PostInfo | null = replyManager.targetPost
+    if (target !== null) {
+      // 引用弹窗保留在编辑器下方：直接同步编辑后的楼层正文。
+      target.uiRev++
+      target.content = text.replace(/\n/g, '<br/>')
+      this.quoteDialogStack.syncPost(target)
+    }
     const ctx: TreeSubmitContext = new TreeSubmitContext()
     ctx.kind = TreeSubmitKind.EDIT
     ctx.editPid = target !== null ? target.pid : 0
@@ -2560,29 +2570,38 @@ export struct ThreadTreePanel {
   private openQuotedFloor(pid: number, page: number): void {
     const tid = this.threadTid
     const known = this.allPosts
+    const layerId: number = this.quoteDialogStack.allocateId()
+    const postSync: QuoteDialogPostSync = new QuoteDialogPostSync()
     const controller: CustomDialogController = new CustomDialogController({
       builder: QuotedFloorDialog({
         load: (): Promise<PostInfo> => readQuotedFloor(tid, pid, page, known, this.isSavedSource()),
-        renderPost: (post: PostInfo): void => { this.postCell(post, post.content) }
+        renderPost: (post: PostInfo): void => { this.postCell(post, post.content, true) },
+        postSync: postSync
       }),
       alignment: DialogAlignment.Center,
       autoCancel: true,
       width: '90%',
       cornerRadius: 24,
       backgroundColor: Color.Transparent,
-      maskColor: UIMaterialManager.scrim,
-      systemMaterial: UIMaterialManager.dialogMaterial
+      maskColor: this.quoteDialogStack.maskColor(),
+      systemMaterial: UIMaterialManager.dialogMaterial,
+      cancel: (): void => { this.quoteDialogStack.remove(layerId) }
     })
+    this.quoteDialogStack.register(layerId, controller, postSync)
     controller.open()
   }
 
-  private handleLinkClick(href: string): void {
+  private handleLinkClick(href: string, fromQuoteDialog: boolean = false): void {
     const link: InAppThreadLink | null = parseInAppThreadLink(href)
     // 仅指定页码的同帖链接走正常导航，避免把空 pid 当成主楼。
     if (appStore.settings.quoteDialogEnabled && link !== null && link.tid === this.threadTid &&
       (/^\d+$/.test(link.pid) || (link.pid === '' && link.page === ''))) {
       this.openQuotedFloor(Number(link.pid), Math.max(1, Number(link.page) || 1))
       return
+    }
+    // 非嵌套引用的导航/外链会离开当前阅读上下文；先关引用弹窗栈，避免其留在新页面上。
+    if (fromQuoteDialog) {
+      this.quoteDialogStack.closeAll()
     }
     if (link !== null && link.tid === this.threadTid && link.pid.length > 0) {
       const linkPidNumber: number = parseInt(link.pid, 10)
@@ -2657,7 +2676,7 @@ export struct ThreadTreePanel {
     this.aiTaskDialogController = new CustomDialogController({
       backgroundColor: Color.Transparent,
       systemMaterial: UIMaterialManager.dialogMaterial,
-      maskColor: UIMaterialManager.scrim,
+      maskColor: this.quoteDialogStack.maskColor(),
       builder: CustomContentDialog({
         primaryTitle: '选择 AI 任务',
         contentBuilder: (): void => { this.aiTaskContent() },
@@ -2677,6 +2696,8 @@ export struct ThreadTreePanel {
    */
   private launchAiTask(preset: AiAgentPreset | null, p: PostInfo, title: string): void {
     TtsPlayer.stop()
+    // AI 对话是独立页面，真正离开当前帖：关闭引用弹窗栈。
+    this.quoteDialogStack.closeAll()
     const presetId: string = preset !== null ? preset.id : ''
     const floorText: string = '当前帖子第 ' + p.lou.toString() + ' 楼（作者 ' + p.author + '）'
     const prompt: string = preset === null
@@ -3449,13 +3470,15 @@ export struct ThreadTreePanel {
    *
    * @param post - 楼层
    * @param displayContent - 树模式正文（已剥离引用区）
+   * @param materialSurface - 是否位于系统材质弹窗内容层（由引用弹窗传入）
    */
   @Builder
-  postCell(post: PostInfo, displayContent: string) {
+  postCell(post: PostInfo, displayContent: string, materialSurface: boolean = false) {
     PostItem({
       post: post,
       displayContent: displayContent,
       showContent: displayContent.length > 0,
+      materialSurface: materialSurface,
       isVotedUp: this.votedUpPids.has(String(post.pid)),
       isVotedDown: this.votedDownPids.has(String(post.pid)),
       holdingHand: this.holdingStatus,
@@ -3463,10 +3486,10 @@ export struct ThreadTreePanel {
         this.openImageViewer(urls, index)
       },
       onLinkClick: (href: string): void => {
-        this.handleLinkClick(href)
+        this.handleLinkClick(href, materialSurface)
       },
       onVideoClick: (url: string): void => {
-        this.handleLinkClick(url)
+        this.handleLinkClick(url, materialSurface)
       },
       onProfileClick: (uid: string, screenX: number, screenY: number): void => {
         this.showProfileCard(uid, screenX, screenY)

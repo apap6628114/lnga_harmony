@@ -5,6 +5,7 @@ import { parseVote, votePercent, barPercent, scoreValue } from '../../../parser/
 import { submitPollVote } from '../../../service/api/VoteApi'
 import { appStore } from '../../../store/AppStore'
 import { formatTimestampCST } from '../../utils/Utils'
+import { PostMaterialTokens } from './PostMaterialTokens'
 
 /**
  * 投票帖投票组件。
@@ -22,6 +23,8 @@ import { formatTimestampCST } from '../../utils/Utils'
 export struct PostPoll {
   /** 所属帖子信息（仅主楼携带 vote 数据） */
   @Prop post: PostInfo = new PostInfo()
+  /** 是否位于系统材质弹窗内容层。 */
+  @Prop materialSurface: boolean = false
   /** 当前选中的选项 ID */
   @State private selectedIds: string[] = []
   /** 是否提交中 */
@@ -351,12 +354,12 @@ export struct PostPoll {
       Row() {
         Text(this.cardTitle())
           .fontSize(14)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .fontWeight(FontWeight.Medium)
       }
       .width('100%')
       .padding({ left: 12, top: 8, bottom: 8 })
-      .backgroundColor(AppColors.bgTertiary)
+      .backgroundColor(PostMaterialTokens.surfaceTertiary(this.materialSurface))
       .borderRadius({ topLeft: 8, topRight: 8 })
 
       Column() {
@@ -381,7 +384,7 @@ export struct PostPoll {
         Row() {
           Text(this.infoText())
             .fontSize(11)
-            .fontColor(AppColors.textTertiary)
+            .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
         }
         .width('100%')
 
@@ -392,7 +395,7 @@ export struct PostPoll {
               .fontColor(AppColors.white)
               .padding({ left: 18, right: 18, top: 6, bottom: 6 })
           }
-          .backgroundColor(this.selectedIds.length > 0 && !this.submitting ? AppColors.primary : AppColors.textTertiary)
+          .backgroundColor(this.selectedIds.length > 0 && !this.submitting ? AppColors.primary : PostMaterialTokens.textTertiary(this.materialSurface))
           .borderRadius(16)
           .margin({ top: 10 })
           .onClick(() => this.onTapSubmit())
@@ -407,21 +410,21 @@ export struct PostPoll {
           Row() {
             Text('投票已结束')
               .fontSize(11)
-              .fontColor(AppColors.textTertiary)
+              .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
           }
           .margin({ top: 8 })
         } else if (!this.isLoggedIn() && this.voteData.type === 0) {
           Row() {
             Text('登录后可投票')
               .fontSize(11)
-              .fontColor(AppColors.textTertiary)
+              .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
           }
           .margin({ top: 8 })
         }
       }
       .width('100%')
       .padding(12)
-      .backgroundColor(AppColors.bg)
+      .backgroundColor(PostMaterialTokens.surfaceSecondary(this.materialSurface))
       .borderRadius({ bottomLeft: 8, bottomRight: 8 })
       .alignItems(HorizontalAlign.Start)
     }
@@ -449,7 +452,7 @@ export struct PostPoll {
           .width(16)
           .height(16)
           .borderRadius(this.isMultiSelect() ? 4 : 8)
-          .border({ width: 1, color: this.isOptionSelected(opt.id) ? AppColors.primary : AppColors.textTertiary })
+          .border({ width: 1, color: this.isOptionSelected(opt.id) ? AppColors.primary : PostMaterialTokens.textTertiary(this.materialSurface) })
           .backgroundColor(this.isOptionSelected(opt.id) ? AppColors.primary : Color.Transparent)
           .justifyContent(FlexAlign.Center)
           .onClick(() => this.onOptionTap(opt))
@@ -457,7 +460,7 @@ export struct PostPoll {
 
         Text(opt.title)
           .fontSize(14)
-          .fontColor(AppColors.textPrimary)
+          .fontColor(PostMaterialTokens.textPrimary(this.materialSurface))
           .layoutWeight(1)
           .margin({ left: 8 })
           /* 选项标题是楼主编写的只读内容：可长按选字复制；投票动作只挂在左侧复选框上，
@@ -471,13 +474,13 @@ export struct PostPoll {
 
         Text(opt.voteNum + '票')
           .fontSize(12)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .fontWeight(FontWeight.Medium)
           .margin({ left: 8 })
 
         Text(this.percentOf(opt, false) + '%')
           .fontSize(12)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .width(52)
           .textAlign(TextAlign.End)
           .margin({ left: 8 })
@@ -490,7 +493,7 @@ export struct PostPoll {
         }
         .width(96)
         .height(8)
-        .backgroundColor(AppColors.separator)
+        .backgroundColor(PostMaterialTokens.divider(this.materialSurface))
         .borderRadius(4)
         .margin({ left: 8 })
       }
@@ -499,7 +502,7 @@ export struct PostPoll {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
 
       if (opt !== this.voteData.options[this.voteData.options.length - 1]) {
-        Divider().color(AppColors.separator).strokeWidth(0.5)
+        Divider().color(PostMaterialTokens.divider(this.materialSurface)).strokeWidth(0.5)
       }
     }
     .width('100%')
@@ -514,7 +517,7 @@ export struct PostPoll {
       Row() {
         Text(opt.title)
           .fontSize(14)
-          .fontColor(AppColors.textPrimary)
+          .fontColor(PostMaterialTokens.textPrimary(this.materialSurface))
           .layoutWeight(1)
           .margin({ left: 8 })
           /* 同投票选项标题：可长按选字复制。 */
@@ -531,13 +534,13 @@ export struct PostPoll {
 
         Text(opt.voteNum + '票')
           .fontSize(12)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .fontWeight(FontWeight.Medium)
           .margin({ left: 8 })
 
         Text(this.percentOf(opt, false) + '%')
           .fontSize(12)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .width(44)
           .textAlign(TextAlign.End)
           .margin({ left: 8 })
@@ -550,7 +553,7 @@ export struct PostPoll {
         }
         .width(80)
         .height(8)
-        .backgroundColor(AppColors.separator)
+        .backgroundColor(PostMaterialTokens.divider(this.materialSurface))
         .borderRadius(4)
         .margin({ left: 8 })
       }
@@ -561,13 +564,13 @@ export struct PostPoll {
       Row() {
         Text('投注' + opt.scoNum + '铜币')
           .fontSize(12)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .layoutWeight(1)
           .margin({ left: 8 })
 
         Text(this.percentOf(opt, true) + '%')
           .fontSize(12)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .width(44)
           .textAlign(TextAlign.End)
           .margin({ left: 8 })
@@ -580,7 +583,7 @@ export struct PostPoll {
         }
         .width(80)
         .height(8)
-        .backgroundColor(AppColors.separator)
+        .backgroundColor(PostMaterialTokens.divider(this.materialSurface))
         .borderRadius(4)
         .margin({ left: 8 })
       }
@@ -589,7 +592,7 @@ export struct PostPoll {
       .padding({ left: 12, right: 12, bottom: 8 })
 
       if (opt !== this.voteData.options[this.voteData.options.length - 1]) {
-        Divider().color(AppColors.separator).strokeWidth(0.5)
+        Divider().color(PostMaterialTokens.divider(this.materialSurface)).strokeWidth(0.5)
       }
     }
     .width('100%')
@@ -604,7 +607,7 @@ export struct PostPoll {
       Row() {
         Text(opt.title)
           .fontSize(14)
-          .fontColor(AppColors.textPrimary)
+          .fontColor(PostMaterialTokens.textPrimary(this.materialSurface))
           .layoutWeight(1)
           .margin({ left: 8 })
           /* 同投票选项标题：可长按选字复制。 */
@@ -613,7 +616,7 @@ export struct PostPoll {
 
         Text(this.scoreOf(opt) + '分')
           .fontSize(12)
-          .fontColor(AppColors.textSecondary)
+          .fontColor(PostMaterialTokens.textSecondary(this.materialSurface))
           .fontWeight(FontWeight.Medium)
           .margin({ left: 8 })
 
@@ -625,7 +628,7 @@ export struct PostPoll {
         }
         .width(96)
         .height(8)
-        .backgroundColor(AppColors.separator)
+        .backgroundColor(PostMaterialTokens.divider(this.materialSurface))
         .borderRadius(4)
         .margin({ left: 8 })
       }
@@ -634,7 +637,7 @@ export struct PostPoll {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
 
       if (opt !== this.voteData.options[this.voteData.options.length - 1]) {
-        Divider().color(AppColors.separator).strokeWidth(0.5)
+        Divider().color(PostMaterialTokens.divider(this.materialSurface)).strokeWidth(0.5)
       }
     }
     .width('100%')
@@ -650,12 +653,12 @@ export struct PostPoll {
         if (this.voteData.type === 4) {
           Text((index + 1) + '. ')
             .fontSize(14)
-            .fontColor(AppColors.textTertiary)
+            .fontColor(PostMaterialTokens.textTertiary(this.materialSurface))
         }
 
         Text(opt.title)
           .fontSize(14)
-          .fontColor(AppColors.textPrimary)
+          .fontColor(PostMaterialTokens.textPrimary(this.materialSurface))
           .layoutWeight(1)
           .margin({ left: 4 })
           /* 同投票选项标题：可长按选字复制（问答序号保持 `CopyOptions.None`）。 */
@@ -667,7 +670,7 @@ export struct PostPoll {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
 
       if (opt !== this.voteData.options[this.voteData.options.length - 1]) {
-        Divider().color(AppColors.separator).strokeWidth(0.5)
+        Divider().color(PostMaterialTokens.divider(this.materialSurface)).strokeWidth(0.5)
       }
     }
     .width('100%')

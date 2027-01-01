@@ -1,6 +1,7 @@
 import { AppColors } from '../../constants/Constants'
 import { PostInfo } from '../../../model/PostInfo'
 import { VoteResult } from '../../../model/NgaApiResults'
+import { PostMaterialTokens } from './PostMaterialTokens'
 
 /**
  * 帖子投票/动作栏子组件。
@@ -13,6 +14,8 @@ import { VoteResult } from '../../../model/NgaApiResults'
 export struct PostVoteBar {
   /** 所属帖子信息（@Prop 值拷贝） */
   @Prop post: PostInfo = new PostInfo()
+  /** 是否位于系统材质弹窗内容层。 */
+  @Prop materialSurface: boolean = false
   /** 是否已点赞（用于动作栏首次挂载时初始化局部状态） */
   @Prop isVotedUp: boolean = false
   /** 是否已踩（用于动作栏首次挂载时初始化局部状态） */
@@ -165,7 +168,7 @@ export struct PostVoteBar {
              Row() {
                Image($r('app.media.icon_more'))
                  .width(16).height(16)
-                 .fillColor(this.menuExpanded ? AppColors.primary : AppColors.textTertiary)
+                 .fillColor(this.menuExpanded ? AppColors.primary : PostMaterialTokens.iconTertiary(this.materialSurface))
                  .rotate({ angle: this.menuExpanded ? -90 : 0 })
              }
              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
@@ -177,7 +180,7 @@ export struct PostVoteBar {
                 Row() {
                   Image($r('app.media.icon_ai'))
                     .width(16).height(16)
-                    .fillColor(AppColors.textTertiary)
+                    .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
                 }
                 .padding({ left: 6, right: 6, top: 4, bottom: 4 })
                 .borderRadius(6)
@@ -189,7 +192,7 @@ export struct PostVoteBar {
                 Row() {
                   Image($r('app.media.icon_volume_up'))
                     .width(16).height(16)
-                    .fillColor(AppColors.textTertiary)
+                    .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
                 }
                 .padding({ left: 6, right: 6, top: 4, bottom: 4 })
                 .borderRadius(6)
@@ -201,7 +204,7 @@ export struct PostVoteBar {
                 Row() {
                   Image($r('app.media.icon_share'))
                     .width(16).height(16)
-                    .fillColor(AppColors.textTertiary)
+                    .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
                 }
                 .padding({ left: 6, right: 6, top: 4, bottom: 4 })
                 .borderRadius(6)
@@ -215,7 +218,7 @@ export struct PostVoteBar {
                Row() {
                  Image($r('app.media.icon_compose'))
                    .width(16).height(16)
-                   .fillColor(AppColors.textTertiary)
+                   .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
                }
                .padding({ left: 6, right: 6, top: 4, bottom: 4 })
                .borderRadius(6)
@@ -227,7 +230,7 @@ export struct PostVoteBar {
              Row() {
                Image($r('app.media.icon_reply'))
                  .width(16).height(16)
-                 .fillColor(AppColors.textTertiary)
+                 .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
              }
              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
              .borderRadius(6)
@@ -238,11 +241,11 @@ export struct PostVoteBar {
              Row() {
                  Image($r('app.media.icon_thumb_down'))
                    .width(16).height(16)
-                   .fillColor(this.displayVotedDown ? AppColors.destructive : AppColors.textTertiary)
+                   .fillColor(this.displayVotedDown ? AppColors.destructive : PostMaterialTokens.iconTertiary(this.materialSurface))
                  if (this.displayScore2 > 0 || this.displayVotedDown) {
                    Text(String(this.displayScore2))
                    .fontSize(13)
-                   .fontColor(this.displayVotedDown ? AppColors.destructive : AppColors.textSecondary)
+                   .fontColor(this.displayVotedDown ? AppColors.destructive : PostMaterialTokens.textSecondary(this.materialSurface))
                    .margin({ left: 3 })
                  }
              }
@@ -255,11 +258,11 @@ export struct PostVoteBar {
              Row() {
                Image($r('app.media.icon_thumb_up'))
                  .width(16).height(16)
-                 .fillColor(this.displayVotedUp ? AppColors.primary : AppColors.textTertiary)
+                 .fillColor(this.displayVotedUp ? AppColors.primary : PostMaterialTokens.iconTertiary(this.materialSurface))
                if (this.displayScore > 0 || this.displayVotedUp) {
                  Text(String(this.displayScore))
                   .fontSize(13)
-                  .fontColor(this.displayVotedUp ? AppColors.primary : AppColors.textSecondary)
+                  .fontColor(this.displayVotedUp ? AppColors.primary : PostMaterialTokens.textSecondary(this.materialSurface))
                   .margin({ left: 3 })
                }
              }
@@ -280,11 +283,11 @@ export struct PostVoteBar {
           Row() {
             Image($r('app.media.icon_thumb_up'))
               .width(16).height(16)
-              .fillColor(this.displayVotedUp ? AppColors.primary : AppColors.textTertiary)
+              .fillColor(this.displayVotedUp ? AppColors.primary : PostMaterialTokens.iconTertiary(this.materialSurface))
             if (this.displayScore > 0 || this.displayVotedUp) {
               Text(String(this.displayScore))
                 .fontSize(13)
-                .fontColor(this.displayVotedUp ? AppColors.primary : AppColors.textSecondary)
+                .fontColor(this.displayVotedUp ? AppColors.primary : PostMaterialTokens.textSecondary(this.materialSurface))
                 .margin({ left: 3 })
             }
           }
@@ -296,11 +299,11 @@ export struct PostVoteBar {
           Row() {
             Image($r('app.media.icon_thumb_down'))
               .width(16).height(16)
-              .fillColor(this.displayVotedDown ? AppColors.destructive : AppColors.textTertiary)
+              .fillColor(this.displayVotedDown ? AppColors.destructive : PostMaterialTokens.iconTertiary(this.materialSurface))
             if (this.displayScore2 > 0 || this.displayVotedDown) {
               Text(String(this.displayScore2))
                 .fontSize(13)
-                .fontColor(this.displayVotedDown ? AppColors.destructive : AppColors.textSecondary)
+                .fontColor(this.displayVotedDown ? AppColors.destructive : PostMaterialTokens.textSecondary(this.materialSurface))
                 .margin({ left: 3 })
             }
           }
@@ -313,7 +316,7 @@ export struct PostVoteBar {
           Row() {
             Image($r('app.media.icon_reply'))
               .width(16).height(16)
-              .fillColor(AppColors.textTertiary)
+              .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
           }
           .padding({ left: 6, right: 6, top: 4, bottom: 4 })
           .borderRadius(6)
@@ -325,7 +328,7 @@ export struct PostVoteBar {
             Row() {
               Image($r('app.media.icon_compose'))
                 .width(16).height(16)
-                .fillColor(AppColors.textTertiary)
+                .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
             }
             .padding({ left: 6, right: 6, top: 4, bottom: 4 })
             .borderRadius(6)
@@ -338,7 +341,7 @@ export struct PostVoteBar {
             Row() {
               Image($r('app.media.icon_share'))
                 .width(16).height(16)
-                .fillColor(AppColors.textTertiary)
+                .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
             }
             .padding({ left: 6, right: 6, top: 4, bottom: 4 })
             .borderRadius(6)
@@ -350,7 +353,7 @@ export struct PostVoteBar {
             Row() {
               Image($r('app.media.icon_ai'))
                 .width(16).height(16)
-                .fillColor(AppColors.textTertiary)
+                .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
             }
             .padding({ left: 6, right: 6, top: 4, bottom: 4 })
             .borderRadius(6)
@@ -362,7 +365,7 @@ export struct PostVoteBar {
             Row() {
               Image($r('app.media.icon_volume_up'))
                 .width(16).height(16)
-                .fillColor(AppColors.textTertiary)
+                .fillColor(PostMaterialTokens.iconTertiary(this.materialSurface))
             }
             .padding({ left: 6, right: 6, top: 4, bottom: 4 })
             .borderRadius(6)
@@ -375,7 +378,7 @@ export struct PostVoteBar {
           Row() {
             Image($r('app.media.icon_more'))
               .width(16).height(16)
-              .fillColor(this.menuExpanded ? AppColors.primary : AppColors.textTertiary)
+              .fillColor(this.menuExpanded ? AppColors.primary : PostMaterialTokens.iconTertiary(this.materialSurface))
               .rotate({ angle: this.menuExpanded ? 90 : 0 })
           }
           .padding({ left: 6, right: 6, top: 4, bottom: 4 })
