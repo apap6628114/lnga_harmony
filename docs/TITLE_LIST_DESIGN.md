@@ -222,8 +222,9 @@ private getStateViewHeight(): number {
    「滚动到容器边缘」而未定义它与 `contentStartOffset` 的关系——落点差一个 `contentStartOffset`
    就是「内容起点」与「首项贴屏幕上边界」（该位置 progress 已饱和为 1）两种视觉结果。回顶后**再延迟
    一帧 `syncTitleScrollEffect()` 按真实偏移校准**标题区联动（程序化滚动是否触发 `onDidScroll`
-   无官方保证）。**被动刷新不要回顶**：由其他入口（如他处改动服务端收藏关系）触发的整表重建，
-   不应把用户正在阅读的列表拽回顶部。**必须显式回顶，不得依赖「清空数据源 → 系统把偏移夹回起点」
+   无官方保证）。**被动刷新不要回顶**：由其他入口（如他处改动服务端收藏关系）触发的保留式刷新，
+   不应把用户正在阅读的列表拽回顶部；它也不再清空/替换成仅第 1 页，而是在后台合并最新首屏与
+   已加载后续页（`loadTopics(1, false, true)` 的 preserve 分支，不占用全屏 `isLoading`）。**必须显式回顶，不得依赖「清空数据源 → 系统把偏移夹回起点」
    的隐含路径**——加载占位高度 `getStateViewHeight()` 按 `sortBarBottomY` 动态算出，而 `onAreaChange`
    只响应布局变化引起的区域变化（SDK `common.d.ts`），采样时机不可控，判据是
    `不回顶 ⟺ yOffset ≤ 排序条item高 − sortBarBottomY`，即是否回顶只取决于「最后一次采样距按键时刻的
@@ -304,8 +305,10 @@ private getStateViewHeight(): number {
   （程序化滚动是否触发 `onDidScroll` 无官方保证；若命令因故未生效，校准值就是该位置的真值，
   不会留下"位置没变、模糊却消失"的错配）。调用点：`loadTopics(1)` 清空数据源后（覆盖刷新按钮 /
   错误重试 / 换版块 / 子版块筛选 / 发帖后重载 / 热门模式）、`restoreModeState()`（切排序 / 时间窗
-  命中缓存，同时补进度归零）；`loadTopics(page, scrollToTop)` 的 `scrollToTop = false` 供**被动刷新**
-  （`onFavoriteTopicVersionChange`：他处改动收藏关系）使用，避免打断阅读。
+  命中缓存，同时补进度归零）；`loadTopics(page, scrollToTop, preserve)` 的 `scrollToTop = false`
+  供**被动刷新**（`onFavoriteTopicVersionChange`：他处改动收藏关系）使用，避免打断阅读；其
+  `preserve=true` 分支把最新第一页与旧窗口后续页按 tid 合并、剔除本地已确认取消收藏的条目，
+  不把已加载多页窗口缩成首屏、不重置滚动进度，也不占用全屏 `isLoading` 或阻塞翻页/下拉。
 - **教训**：① 凡"数据源重建"就必须**显式写入滚动位置**（坑点 7），不得把回顶结果交给"内容高度 ×
   未文档化的夹紧行为"的耦合；② 与位置绑定的联动状态不能只在滚动事件里同步——程序改写位置（回顶、
   恢复缓存、视口 / 状态栏变化）之后必须有"按真实偏移回算"的收敛点，否则状态与位置会永久不一致。
@@ -328,7 +331,7 @@ private getStateViewHeight(): number {
 List 属性链、`syncTitleScrollEffect`、`getStateViewHeight`，再替换业务列表项。
 **数据源重建（刷新/切 tab/换版块/切排序/缓存恢复）必须显式回顶**：延迟一帧
 `scrollToIndex(0, false, ScrollAlign.START)`，回顶后再延迟一帧 `syncTitleScrollEffect()` 校准；
-被动刷新（用户未发起的重建）不传回顶（见坑点 7）。
+被动刷新（用户未发起的重建）不传回顶且保留已加载页（`preserve` 合并，见坑点 7），不回顶、不缩窗口。
 
 ---
 
