@@ -52,6 +52,13 @@ export struct SettingsPanel {
   @StorageProp('themeName') themeName: string = 'light'
   @StorageProp('statusBarHeight') statusBarHeight: number = 0
   @StorageProp('aiConfigVersion') @Watch('onAiConfigVersionChange') aiConfigVersion: number = 0
+  /**
+   * 数据管理版本号（迁移 / 导入 / 清空本地数据后由 AppStore bump）。
+   *
+   * 设置页的 @State 镜像是一次性快照；导入/清空会重载 SettingsStore，但不会重建本页实例，
+   * 版本变化时由 syncFromStore() 重新读取全部镜像。
+   */
+  @StorageProp('dataManagementVersion') @Watch('onDataManagementVersionChange') dataManagementVersion: number = 0
   /** 当前帖子内容字号，用于响应字体设置页的实时更新。 */
   @StorageProp('contentFontSize') contentFontSize: number = 15
   /** 当前帖子列表字号，与内容字号一起显示在「字体大小」行（字体页有两档）。 */
@@ -72,11 +79,12 @@ export struct SettingsPanel {
   @State cacheSizeText: string = ''
   @State clearingCache: boolean = false
   /**
-   * 阅读 / 显示设置镜像。
+   * 设置页设置项镜像（阅读 / 显示 / 设备 / 账号 / 高级）。
    *
    * V1 只观测 `@State` 本身，`appStore.settings` 是普通对象字段；设置页内改一项后，
    * 依赖它的行的可用态与角标必须从这里重新求值。每个镜像只在对应回调里与 store
-   * 同步写入，口径与持久化字段一一对应。
+   * 同步写入，另在 dataManagementVersion 变化时由 syncFromStore() 从 store 整体重读；
+   * 口径与持久化字段一一对应。
    */
   @State private threadRenderMode: string = appStore.settings.threadRenderMode
   @State private threadNavMode: string = appStore.settings.threadNavMode
@@ -87,6 +95,14 @@ export struct SettingsPanel {
   @State private autoResumeReading: boolean = appStore.settings.autoResumeReading
   @State private imageLoadStrategy: string = appStore.settings.imageLoadStrategy
   @State private showTopicPreview: boolean = appStore.settings.showTopicPreview
+  /** 显示签名（镜像状态，避免数据导入/清空重载后仍显示旧值）。 */
+  @State private showSignature: boolean = appStore.settings.showSignature
+  /** 内置网页浏览（镜像状态）。 */
+  @State private useInternalWebView: boolean = appStore.settings.useInternalWebView
+  /** 自动签到（镜像状态）。 */
+  @State private autoCheckin: boolean = appStore.settings.autoCheckin
+  /** 调试模式（镜像状态）。 */
+  @State private debugMode: boolean = appStore.settings.debugMode
   @State aiProviderBadge: string = '未配置 AI'
   /** 标题栏渐变模糊与偏色的滚动联动进度。 */
   @State titleScrollEffectProgress: number = 0
@@ -208,8 +224,8 @@ export struct SettingsPanel {
   }
 
   aboutToAppear(): void {
+    this.syncFromStore()
     this.refreshCacheSize()
-    this.updateAiBadge()
   }
 
   aboutToDisappear() {
@@ -223,6 +239,38 @@ export struct SettingsPanel {
   }
 
   private onAiConfigVersionChange(): void {
+    this.updateAiBadge()
+  }
+
+  /** 数据管理版本变化（迁移/导入/清空重载 Store 后）：重读设置 Store 到全部页面镜像。 */
+  private onDataManagementVersionChange(): void {
+    this.syncFromStore()
+  }
+
+  /**
+   * 从设置 Store 重新读取本页全部镜像状态。
+   *
+   * 数据导入/清空本地数据后 AppStore 会重载 SettingsStore 并 bump dataManagementVersion；
+   * 本页的 @State 镜像是一次性快照，不随 store 自动更新，必须在这里重读。
+   * 只做 store -> @State 的单项同步，不调用任何 setter、不写 AppStorage，避免写回循环；
+   * 各 Toggle 回调中的可用性守卫与同值早退仍保留，程序化镜像更新不会反向写回 store。
+   */
+  private syncFromStore(): void {
+    this.gripEnabled = appStore.settings.smartGrip
+    this.manualLeft = appStore.settings.manualLeft
+    this.threadRenderMode = appStore.settings.threadRenderMode
+    this.threadNavMode = appStore.settings.threadNavMode
+    this.prefetchPageCount = appStore.settings.prefetchPageCount
+    this.quoteDialogEnabled = appStore.settings.quoteDialogEnabled
+    this.swipePageEnabled = appStore.settings.swipePageEnabled
+    this.progressEnabled = appStore.settings.recordReadingProgress
+    this.autoResumeReading = appStore.settings.autoResumeReading
+    this.imageLoadStrategy = appStore.settings.imageLoadStrategy
+    this.showTopicPreview = appStore.settings.showTopicPreview
+    this.showSignature = appStore.settings.showSignature
+    this.useInternalWebView = appStore.settings.useInternalWebView
+    this.autoCheckin = appStore.settings.autoCheckin
+    this.debugMode = appStore.settings.debugMode
     this.updateAiBadge()
   }
 
@@ -594,7 +642,10 @@ export struct SettingsPanel {
   }
 
   /**
-   * 帖子楼层导航在当前样式下是否可用。
+   * 帖子楼层导航是否可调。
+   *
+   * 两种默认阅读样式下都存在列表阅读消费路径（默认列表直接挂载；默认递进树可切换为列表阅读，
+   * 以 threadForceList 挂载同一 ThreadPanel），因此不再按默认 TREE 禁用。
    *
    * @returns 是否可用
    */
@@ -603,7 +654,9 @@ export struct SettingsPanel {
   }
 
   /**
-   * 左右滑动翻页在当前样式与楼层导航下是否可调。
+   * 左右滑动翻页是否可调。
+   *
+   * 只看楼层导航是否为传统翻页；默认树样式切换为列表阅读后同样消费该设置。
    *
    * @returns 是否可调
    */
@@ -639,39 +692,46 @@ export struct SettingsPanel {
   }
 
   /**
-   * 帖子楼层导航行的副标题。
+   * 帖子楼层导航行的副标题：默认树样式下说明切换为列表阅读后生效。
    *
-   * @returns 不可用时说明原因，可用时为空串
+   * @returns 适用范围说明，默认列表样式下为空串
    */
   private threadNavHint(): string {
-    return this.canUseThreadNav() ? '' : '仅列表阅读样式生效（设置已保留）'
+    return this.isTreeReading() ? '切换到列表阅读时生效' : ''
   }
 
   /**
-   * 左右滑动翻页行的副标题：区分缺的是列表样式还是传统翻页。
+   * 左右滑动翻页行的副标题：区分缺的是传统翻页还是列表阅读上下文。
    *
-   * @returns 不可用时说明原因，可用时为空串
+   * @returns 条件/适用范围说明，条件全部满足时为空串
    */
   private swipePageHint(): string {
-    if (!this.canUseThreadNav()) {
-      return '仅列表阅读样式生效（设置已保留）'
-    }
+    const hints: string[] = []
     if (this.threadNavMode !== ThreadNavMode.PAGE) {
-      return '需先选择传统翻页'
+      hints.push('需先选择传统翻页')
     }
-    return ''
+    if (this.isTreeReading()) {
+      hints.push('切换到列表阅读时生效')
+    }
+    return hints.join('；')
   }
 
   /**
-   * 预加载页数行的副标题：帖子连续窗口不预加载时说明它仍作用于主题列表。
+   * 预加载页数行的副标题。
+   *
+   * 传统翻页下帖子连续窗口不预取，此时仅主题列表消费该设置；默认树样式下无缝加载时，
+   * 切换为列表阅读后同样按预加载页数预取，不能误报成仅用于主题列表。
    *
    * @returns 适用范围说明，帖子与主题列表都生效时为空串
    */
   private prefetchHint(): string {
-    if (SettingsDependencyPolicy.isThreadPrefetchAvailable(this.threadRenderMode, this.threadNavMode)) {
-      return ''
+    if (!SettingsDependencyPolicy.isThreadPrefetchAvailable(this.threadRenderMode, this.threadNavMode)) {
+      return '传统翻页下仅用于主题列表预加载'
     }
-    return '当前仅用于主题列表预加载'
+    if (this.isTreeReading()) {
+      return '切换到列表阅读时生效'
+    }
+    return ''
   }
 
   /**
@@ -812,6 +872,9 @@ export struct SettingsPanel {
       isOn: this.quoteDialogEnabled,
       subtitle: this.quoteDialogHint(),
       onChange: (v: boolean) => {
+        if (v === this.quoteDialogEnabled) {
+          return
+        }
         this.quoteDialogEnabled = v
         appStore.settingsStore.setQuoteDialogEnabled(v)
       }
@@ -842,6 +905,9 @@ export struct SettingsPanel {
         if (!this.canUseSwipePage()) {
           return
         }
+        if (v === this.swipePageEnabled) {
+          return
+        }
         this.swipePageEnabled = v
         appStore.settingsStore.setSwipePageEnabled(v)
       }
@@ -865,6 +931,9 @@ export struct SettingsPanel {
       label: '记录阅读进度',
       isOn: this.progressEnabled,
       onChange: (v: boolean) => {
+        if (v === this.progressEnabled) {
+          return
+        }
         this.progressEnabled = v
         appStore.settingsStore.setRecordReadingProgress(v)
       }
@@ -880,6 +949,9 @@ export struct SettingsPanel {
       isEnabled: this.canAutoResume(),
       onChange: (v: boolean) => {
         if (!this.canAutoResume()) {
+          return
+        }
+        if (v === this.autoResumeReading) {
           return
         }
         this.autoResumeReading = v
@@ -911,6 +983,9 @@ export struct SettingsPanel {
         if (!this.canShowTopicPreview()) {
           return
         }
+        if (v === this.showTopicPreview) {
+          return
+        }
         this.showTopicPreview = v
         appStore.settingsStore.setShowTopicPreview(v)
       }
@@ -920,8 +995,12 @@ export struct SettingsPanel {
 
     SettingToggleRow({
       iconRes: $r('app.media.settings_signature'), iconColor: SettingsIconColors.signature, label: '显示签名',
-      isOn: appStore.settings.showSignature,
+      isOn: this.showSignature,
       onChange: (v: boolean) => {
+        if (v === this.showSignature) {
+          return
+        }
+        this.showSignature = v
         appStore.settingsStore.setShowSignature(v)
       }
     })
@@ -984,6 +1063,9 @@ export struct SettingsPanel {
       iconRes: $r('app.media.settings_smart_grip'), iconColor: SettingsIconColors.smartGrip, label: '智感握姿',
       isOn: this.gripEnabled,
       onChange: (v: boolean) => {
+        if (v === this.gripEnabled) {
+          return
+        }
         this.gripEnabled = v
         appStore.settingsStore.setSmartGrip(v)
       }
@@ -998,6 +1080,9 @@ export struct SettingsPanel {
         if (!this.canManualGripSide()) {
           return
         }
+        if (left === this.manualLeft) {
+          return
+        }
         this.manualLeft = left
         appStore.settingsStore.setManualLeft(left)
       }
@@ -1008,8 +1093,12 @@ export struct SettingsPanel {
     SettingToggleRow({
       iconRes: $r('app.media.settings_internal_browser'), iconColor: SettingsIconColors.internalBrowser,
       label: '内置网页浏览',
-      isOn: appStore.settings.useInternalWebView,
+      isOn: this.useInternalWebView,
       onChange: (v: boolean) => {
+        if (v === this.useInternalWebView) {
+          return
+        }
+        this.useInternalWebView = v
         appStore.settingsStore.setUseInternalWebView(v)
       }
     })
@@ -1021,6 +1110,9 @@ export struct SettingsPanel {
       iconRes: $r('app.media.icon_volume_off'), iconColor: SettingsIconColors.videoMuted, label: '视频默认静音',
       isOn: this.videoMuted,
       onChange: (v: boolean) => {
+        if (v === appStore.settings.videoMuted) {
+          return
+        }
         appStore.settingsStore.setVideoMuted(v)
       }
     })
@@ -1054,8 +1146,12 @@ export struct SettingsPanel {
   accountContent() {
     SettingToggleRow({
       iconRes: $r('app.media.settings_auto_checkin'), iconColor: SettingsIconColors.autoCheckin, label: '自动签到',
-      isOn: appStore.settings.autoCheckin,
+      isOn: this.autoCheckin,
       onChange: (v: boolean) => {
+        if (v === this.autoCheckin) {
+          return
+        }
+        this.autoCheckin = v
         appStore.settingsStore.setAutoCheckin(v)
       }
     })
@@ -1076,8 +1172,12 @@ export struct SettingsPanel {
   advancedContent() {
     SettingToggleRow({
       iconRes: $r('app.media.settings_debug_mode'), iconColor: SettingsIconColors.debugMode, label: '调试模式',
-      isOn: appStore.settings.debugMode,
+      isOn: this.debugMode,
       onChange: (v: boolean) => {
+        if (v === this.debugMode) {
+          return
+        }
+        this.debugMode = v
         appStore.settingsStore.setDebugMode(v)
       }
     })

@@ -565,8 +565,11 @@ totalPages)` 生成常驻文案（树列表上方的固定条 `ArchiveCoverageBa
 
 `pages/ActivityRouter.ets`：
 
-- `'thread'` 条目：`appStore.settings.threadRenderMode === ThreadRenderMode.TREE` → 挂载 `ThreadTreePanel(authorOnlyInit=screen.threadAuthorOnly, authorIdInit=screen.threadAuthorId, authorKeyInit=screen.threadAuthorKey, threadSource=screen.threadSource, threadPage=screen.threadPage)`，
-  否则挂载 `ThreadPanel`（分页/定位语义不变，仅新增 `authorOnlyInit / authorIdInit / authorKeyInit` 三项路由透传）；
+- `'thread'` 条目：`shouldUseTreeRender` 在未强制列表（`screen.threadForceList !== true`）且
+   `appStore.settings.threadRenderMode === ThreadRenderMode.TREE` 时挂载 `ThreadTreePanel(authorOnlyInit=screen.threadAuthorOnly, authorIdInit=screen.threadAuthorId, authorKeyInit=screen.threadAuthorKey, threadSource=screen.threadSource, threadPage=screen.threadPage)`，
+   否则挂载 `ThreadPanel`（分页/定位语义不变，仅新增 `authorOnlyInit / authorIdInit / authorKeyInit` 三项路由透传）；
+   **默认 TREE 下树页「切换为列表阅读」生成的 `threadForceList = true` 路由仍挂载 `ThreadPanel`**，
+   该列表页照常消费 `threadNavMode` / `swipePageEnabled` / `prefetchPageCount`（§5.1）；
   **离线存档来源同样按默认样式分流**（`shouldUseTreeRender` 不再排除 `ThreadSource.SAVED`），
   树页按来源把数据源分叉为本地存档（§3.10）；
 - `'threadTree'` 条目：挂载 `ThreadTreePanel(authorOnlyInit=screen.threadAuthorOnly, authorIdInit=screen.threadAuthorId, authorKeyInit=screen.threadAuthorKey, threadSource=screen.threadSource, threadPage=screen.threadPage)`
@@ -610,24 +613,35 @@ totalPages)` 生成常驻文案（树列表上方的固定条 `ArchiveCoverageBa
 
 | 设置项 | 生效条件 | 条件不满足时 |
 | --- | --- | --- |
-| 帖子楼层导航 | 默认阅读样式为列表（树页不消费 `threadNavMode`） | 置灰，提示「仅列表阅读样式生效（设置已保留）」 |
-| 左右滑动翻页 | 列表样式 **且** 楼层导航为传统翻页 | 置灰：树样式提示仅列表生效；无缝加载提示「需先选择传统翻页」 |
-| 预加载页数 | 帖子连续窗口预取：列表样式 **且** 无缝加载；主题列表预取：始终消费 | 保持可调，非帖子预取场景提示「当前仅用于主题列表预加载」 |
+| 帖子楼层导航 | 列表阅读页消费：默认列表直接挂载 `ThreadPanel`；默认递进树可「切换为列表阅读」，以 `threadForceList` 挂载同一 `ThreadPanel` 并消费 `threadNavMode` | 两种默认样式下均保持可调；默认递进树副标题提示「切换到列表阅读时生效」 |
+| 左右滑动翻页 | 楼层导航为传统翻页（默认列表直接生效；默认递进树切换为列表阅读后生效） | 置灰：无缝加载提示「需先选择传统翻页」；默认递进树下另注「切换到列表阅读时生效」（可用时保留该提示） |
+| 预加载页数 | 帖子连续窗口预取：楼层导航为无缝加载（默认递进树切换为列表阅读后同样生效）；主题列表预取：始终消费 | 保持可调；传统翻页下提示「传统翻页下仅用于主题列表预加载」；默认递进树无缝加载时提示「切换到列表阅读时生效」 |
 | 弹窗查看引用楼层 | 列表页与树页都消费（`handleLinkClick` 的同帖楼层链接分支） | 不置灰；树样式下提示「递进树下同样生效（点击帖内楼层链接）」 |
 | 自动恢复阅读位置 | 记录阅读进度开启 | 置灰，提示「需先开启记录阅读进度」 |
 | 功能键靠左 | 智感握姿关闭 | 置灰，提示「需先关闭智感握姿」 |
 | 显示帖子预览图 | 图片加载模式非手动加载（仅 WiFi 下保持可调，WiFi 时可显示） | 手动加载下置灰并保留开关值；仅 WiFi 下提示「仅 WiFi 下显示预览图」 |
 
-**不要误判为失效的两项**：
+**不要误判为失效的项**：
 
-1. 递进树页面不读取 `prefetchPageCount`，但主题列表页（`TopicListPanel.triggerPrefetch`）始终读取它，
-   所以树样式下不能把「预加载页数」置灰——那会让用户无法关闭主题列表预加载；
+1. 默认 TREE 下 `ThreadTreePanel` 本身不读取 `prefetchPageCount`，但树页「切换为列表阅读」会以
+   `threadForceList` 挂载 `ThreadPanel`，无缝加载下列表页照常按它预取；同时主题列表页
+   （`TopicListPanel.triggerPrefetch`）始终读取它。因此树样式下既不能把「预加载页数」置灰，
+   也不能在无缝加载时提示「仅用于主题列表」；
 2. 递进树页面同样读取 `quoteDialogEnabled`（树内正文的楼层链接仍走弹窗分支）；树页默认剥离引用区，
    是因为引用关系已由树结构展示，并不代表该设置失效。
 
 设置页内的联动状态读取自己的 `@State` 镜像（`threadRenderMode` / `threadNavMode` / `recordReadingProgress` /
 `smartGrip` / `imageLoadStrategy` 等），父项变化后子项的可用态与副标题立即刷新；`SettingsState` 字段本身
-仍是唯一持久化真源，镜像只在设置页回调里与 store 同步写入。
+仍是唯一持久化真源，镜像只在设置页回调与 `syncFromStore()` 中从 store 同步写入。数据导入 / 清空本地数据后
+`AppStore` 会重载设置 Store 并 bump `dataManagementVersion`，设置页通过
+`@StorageProp('dataManagementVersion')` + `@Watch` 调用 `syncFromStore()` 重读全部镜像
+（`gripEnabled` / `manualLeft` / 阅读、显示、设备、账号与高级各字段），避免一次性
+快照停留在旧值；`syncFromStore()` 只做 store → `@State` 单向同步，不回写 store，各 Toggle 回调的可用性守卫与
+同值早退仍生效。
+
+另：`manualGripSide` 是 `smartGrip` + `manualLeft` 的派生 AppStorage 值（0=智感握姿接管 / 1=靠左 / 2=靠右），
+由 `DisplaySettings.publishManualGripSide()` 集中唯一发布；`setSmartGrip` / `load` / `SettingsStore.reset()` /
+无存档的 `loadUserSettings()` 均走同一方法，`setManualLeft` 在智感握姿开启时只保存偏好、不发布手动方向。
 
 ## 6. 测试与门禁
 

@@ -6,8 +6,12 @@ import { ImageLoadStrategy, ThreadNavMode, ThreadRenderMode } from '../constants
  * 规则只回答「另一项取某值时，这一项是否还有意义」，不修改任何设置：
  * 禁用只是暂时停用，已保存的值保留，条件恢复后继续生效。
  * 判定口径与实际消费方严格一致：
- * - `ActivityRouter` 仅在默认样式为 TREE 时挂载 `ThreadTreePanel`（树页不读楼层导航、预加载与滑动设置）；
- * - `ThreadPanel` 的连续窗口预取只在列表 + 无缝下运行，滑动翻页只在列表 + 传统翻页下生效；
+ * - `ActivityRouter` 在默认样式为 TREE 且未强制列表时挂载 `ThreadTreePanel`；树页「切换为列表阅读」会以
+ *   `threadForceList` 挂载 `ThreadPanel`，该列表页与默认列表样式共用同一套设置，因此默认 TREE 下
+ *   `threadNavMode` / `swipePageEnabled` / 连续窗口预取（`prefetchPageCount`）仍有列表阅读消费路径，
+ *   不能仅因默认样式是 TREE 就判定这些设置失效；
+ * - `ThreadPanel` 的连续窗口预取只在无缝加载（`ThreadNavMode.SEAMLESS`）下运行，滑动翻页只在
+ *   传统翻页（`ThreadNavMode.PAGE`）下生效，二者与默认阅读样式无关；
  * - `TopicListPanel` 的主题列表预取只读 `prefetchPageCount`，不受阅读样式与楼层导航影响；
  * - `ThreadPanel` / `ThreadTreePanel` 的自动恢复都以 `recordReadingProgress` 开启为前提；
  * - `DisplaySettings.setSmartGrip` 在智感握姿开启时忽略 `manualLeft`；
@@ -17,6 +21,8 @@ export class SettingsDependencyPolicy {
   /**
    * 默认阅读样式是否走递进树页。
    *
+   * 仅决定打开帖子时的默认挂载组件；递进树页仍可「切换为列表阅读」。
+   *
    * @param renderMode - 帖子默认阅读样式（`ThreadRenderMode.LIST` / `ThreadRenderMode.TREE`）
    * @returns 是否为递进树样式
    */
@@ -25,20 +31,37 @@ export class SettingsDependencyPolicy {
   }
 
   /**
+   * 默认阅读样式下是否存在消费列表页设置的路径（forced-list 口径）。
+   *
+   * LIST 直接挂载 `ThreadPanel`；TREE 虽先挂载树页，但树页「切换为列表阅读」会以
+   * `threadForceList` 挂载同一个 `ThreadPanel`。两种默认样式都存在列表阅读消费路径。
+   *
+   * @param renderMode - 帖子默认阅读样式
+   * @returns 是否存在列表阅读消费路径
+   */
+  private static hasListReadingPath(renderMode: string): boolean {
+    return renderMode === ThreadRenderMode.LIST || renderMode === ThreadRenderMode.TREE
+  }
+
+  /**
    * 帖子楼层导航（无缝 / 传统翻页）是否生效。
    *
-   * 只有列表阅读页消费该设置；递进树页按引用关系展示，不存在楼层分页导航。
+   * 列表阅读页消费该设置：默认 LIST 直接挂载 `ThreadPanel`；默认 TREE 下树页虽不读取，
+   * 但「切换为列表阅读」会以 `threadForceList` 挂载同一个 `ThreadPanel` 并消费 `threadNavMode`，
+   * 切换后照常生效。因此不再按默认阅读样式禁用该设置。
    *
    * @param renderMode - 帖子默认阅读样式
    * @returns 是否生效
    */
   static isThreadNavAvailable(renderMode: string): boolean {
-    return renderMode !== ThreadRenderMode.TREE
+    return SettingsDependencyPolicy.hasListReadingPath(renderMode)
   }
 
   /**
    * 预加载页数是否作用于「帖子连续窗口」。
    *
+   * 仅受楼层导航模式约束：无缝加载下 `ThreadPanel` 按 `prefetchPageCount` 预取，默认 TREE 经
+   * 「切换为列表阅读」（`threadForceList`）进入同一列表页后同样生效，不因默认样式失效。
    * 主题列表的预加载独立于阅读样式与楼层导航，不受本方法约束。
    *
    * @param renderMode - 帖子默认阅读样式
@@ -46,18 +69,20 @@ export class SettingsDependencyPolicy {
    * @returns 是否用于帖子页预加载
    */
   static isThreadPrefetchAvailable(renderMode: string, navMode: string): boolean {
-    return renderMode !== ThreadRenderMode.TREE && navMode !== ThreadNavMode.PAGE
+    return SettingsDependencyPolicy.hasListReadingPath(renderMode) && navMode !== ThreadNavMode.PAGE
   }
 
   /**
-   * 左右滑动翻页是否可用：需为列表样式且已选传统翻页。
+   * 左右滑动翻页是否可用：已选传统翻页且存在列表阅读消费路径。
+   *
+   * 默认 TREE 下切换为列表阅读后同样按该设置启用滑动翻页，因此不再仅因默认样式为树而禁用。
    *
    * @param renderMode - 帖子默认阅读样式
    * @param navMode - 帖子楼层导航模式
    * @returns 是否可配置滑动翻页
    */
   static isSwipePageAvailable(renderMode: string, navMode: string): boolean {
-    return renderMode !== ThreadRenderMode.TREE && navMode === ThreadNavMode.PAGE
+    return SettingsDependencyPolicy.hasListReadingPath(renderMode) && navMode === ThreadNavMode.PAGE
   }
 
   /**

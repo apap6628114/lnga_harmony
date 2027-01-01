@@ -44,15 +44,34 @@ export class DisplaySettings {
     this.ctx.persist()
   }
 
+  /**
+   * 发布 `manualGripSide` 派生值到 AppStorage（唯一写入点）。
+   *
+   * 取值约定：0=由智感握姿接管（未指定方向），1=手动靠左，2=手动靠右。
+   * 智感握姿开启时无论 `manualLeft` 保存了什么偏好都发布 0，消费方
+   * （ThreadPanel / ThreadTreePanel / TopicListPanel / ImageViewer / WebViewPanel）
+   * 因此不会读到旧的手动方向；关闭智感握姿后由同一方法按 `manualLeft` 恢复方向。
+   */
+  publishManualGripSide(): void {
+    const side: number = this.ctx.state.smartGrip ? 0 : (this.ctx.state.manualLeft ? 1 : 2)
+    AppStorage.setOrCreate('manualGripSide', side)
+  }
+
   setManualLeft(left: boolean): void {
     this.ctx.state.manualLeft = left
     this.ctx.persist()
-    AppStorage.setOrCreate('manualGripSide', left ? 1 : 2)
+    /*
+     * 智感握姿开启时方向由握姿决定：这里只保存手动偏好，绝不把手动方向发布到 AppStorage；
+     * 关闭智感握姿时由 setSmartGrip 通过 publishManualGripSide 按保存的偏好恢复。
+     */
+    if (!this.ctx.state.smartGrip) {
+      this.publishManualGripSide()
+    }
   }
 
   setSmartGrip(enabled: boolean): void {
     this.ctx.state.smartGrip = enabled
-    AppStorage.setOrCreate('manualGripSide', enabled ? 0 : (this.ctx.state.manualLeft ? 1 : 2))
+    this.publishManualGripSide()
     this.ctx.persist()
   }
 
@@ -126,7 +145,7 @@ export class DisplaySettings {
     if (saved.holdingHand !== undefined) this.ctx.state.holdingHand = saved.holdingHand
     if (saved.smartGrip !== undefined) this.ctx.state.smartGrip = saved.smartGrip
     this.ctx.state.manualLeft = saved.manualLeft ?? (saved.holdingHand === 1)
-    AppStorage.setOrCreate('manualGripSide', this.ctx.state.smartGrip ? 0 : (this.ctx.state.manualLeft ? 1 : 2))
+    this.publishManualGripSide()
     if (saved.showSignature !== undefined) {
       this.ctx.state.showSignature = saved.showSignature
     }

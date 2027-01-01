@@ -119,6 +119,11 @@ export class SettingsStore extends BaseStore<SettingsState> {
     this.filterKeywordSettings.reset()
     this.noteSettings.reset()
     this.aiSettings.reset()
+    /*
+     * manualGripSide 是 smartGrip + manualLeft 的派生 AppStorage 键（不在 state 字段里）：
+     * reset 后必须用默认态经同一发布方法归零，否则会残留清数据前的手动方向。
+     */
+    this.displaySettings.publishManualGripSide()
     // AppStorage 里的列占比键不在 state 里，必须显式回到默认值：否则会残留上一个账号
     // 的布局与"占比模式已激活"的内存标记，直到下一次登录才被 syncColumnLayoutStorage 覆盖。
     // 当前登出态不挂载 MainPage，观察不到，但把这条不变量显式化，免得日后加了登出预览页就漏。
@@ -171,6 +176,11 @@ export class SettingsStore extends BaseStore<SettingsState> {
         this.state.debugMode = saved.debugMode
       }
     }
+    /*
+     * manualGripSide 是 smartGrip + manualLeft 的派生值：有存档时 displaySettings.load 已发布，
+     * 无存档（新装/清空后）时 state 为默认值，同样必须无条件重写，避免沿用上一账号或清数据前的残留。
+     */
+    this.displaySettings.publishManualGripSide()
     AppStorage.setOrCreate(KEY_SHOW_SIGNATURE, this.state.showSignature)
     AppStorage.setOrCreate(KEY_IMAGE_LOAD_STRATEGY, this.state.imageLoadStrategy)
     AppStorage.setOrCreate(KEY_SHOW_TOPIC_PREVIEW, this.state.showTopicPreview)
